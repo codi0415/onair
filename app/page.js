@@ -35,34 +35,63 @@ const PAGE_SIZE = 10; // 검색 결과를 한 번에 보여주는 개수 ("더�
 
 export default function StudentPage() {
   const isMobile = useIsMobile();
-  const [studentId, setStudentId] = useState("");
-  const [savedStudentId, setSavedStudentId] = useState("");
+  // 로그인 상태는 서버(httpOnly 쿠키)가 알고 있습니다. 화면은 물어보기만 합니다.
+  // 예전에는 학번을 localStorage에 넣고 그대로 신청에 썼는데,
+  // 그건 신원 확인이 아니라 그냥 이름표라서 아무나 남의 학번을 쓸 수 있었습니다.
+  const [session, setSession] = useState(null); // null = 확인 중, {authenticated, studentId}
+  const [authConfig, setAuthConfig] = useState(null);
   const [tab, setTab] = useState("search");
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem("onair_student_id");
-    // 예전에 저장해 둔 값이 지금 규칙에 안 맞으면 다시 입력받습니다.
-    if (saved && STUDENT_ID_PATTERN.test(saved)) {
-      setStudentId(saved);
-      setSavedStudentId(saved);
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+      const data = await res.json();
+      setSession(data);
+      return data;
+    } catch {
+      setSession({ authenticated: false });
+      return { authenticated: false };
     }
   }, []);
 
-  function handleSetStudentId(id) {
-    const trimmed = id.trim();
-    window.localStorage.setItem("onair_student_id", trimmed);
-    setSavedStudentId(trimmed);
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/config");
+        setAuthConfig(await res.json());
+      } catch {
+        setAuthConfig({ methods: { email: false }, emailDomain: "ushs.hs.kr" });
+      }
+    })();
+    refreshSession();
+  }, [refreshSession]);
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    setSession({ authenticated: false });
+    setTab("search");
   }
+
+  const authed = session?.authenticated === true;
 
   return (
     <div style={{ ...styles.page, padding: isMobile ? "0 14px 60px" : "0 20px 60px" }}>
       <Header />
-      <IdentityBar
-        studentId={studentId}
-        setStudentId={setStudentId}
-        savedStudentId={savedStudentId}
-        onSave={handleSetStudentId}
-      />
+
+      {session === null ? (
+        <p style={styles.hint}>불러오는 중…</p>
+      ) : authed ? (
+        <div style={styles.identityBar}>
+          <span style={styles.identityText}>
+            <b>{session.studentId}</b>@{authConfig?.emailDomain || "ushs.hs.kr"} 로 신청 중
+          </span>
+          <button style={styles.linkButton} onClick={handleLogout}>
+            변경
+          </button>
+        </div>
+      ) : (
+        <LoginPanel config={authConfig} onLoggedIn={refreshSession} />
+      )}
 
       <nav style={styles.tabs}>
         {TABS.map((t) => (
@@ -80,8 +109,8 @@ export default function StudentPage() {
       </nav>
 
       <main style={styles.main}>
-        {tab === "search" && <SearchAndApply studentId={savedStudentId} isMobile={isMobile} />}
-        {tab === "mine" && <MyRequests studentId={savedStudentId} isMobile={isMobile} />}
+        {tab === "search" && <SearchAndApply authed={authed} isMobile={isMobile} />}
+        {tab === "mine" && <MyRequests authed={authed} isMobile={isMobile} />}
         {tab === "upcoming" && <UpcomingList isMobile={isMobile} />}
       </main>
     </div>
@@ -97,63 +126,156 @@ function Header() {
       </div>
       <h1 style={styles.title}>아침 기상곡 신청</h1>
       <p style={styles.subtitle}>꿀팁: 국힙은 가수명 + 노래 제목 으로 검색하면 더 잘됨</p>
-      <p style={styles.subtitle}>반드시 본인 이메일 사용하세요! (메일 전송됩니다)</p>
+      <p style={styles.subtitle}>반드시 본인 이메일 앞자리를 사용하세요! (결과가 메일로 갑니다)</p>
     </header>
   );
 }
 
-function IdentityBar({ studentId, setStudentId, savedStudentId, onSave }) {
-  const [editing, setEditing] = useState(!savedStudentId);
+// 로그인 화면.
+//
+// 두 가지 모드가 있고, 서버가 어느 쪽인지 알려줍니다(/api/auth/config).
+//   "claim" — 메일 앞자리만 입력하면 바로 시작. 본인 확인은 하지 않습니다.
+//   "email" — 학교 메일로 받은 6자리 코드까지 맞아야 로그인. (MAIL_FROM 설정 시 자동 전환)
+//
+// 어느 모드든 **학번은 서버가 서명한 쿠키에만 담깁니다.** 조회 API가 학번을
+// 파라미터로 받지 않기 때문에, 주소창 숫자를 바꿔 남의 신청 내역을 긁는 건 불가능합니다.
+function LoginPanel({ config, onLoggedIn }) {
+  const [studentId, setStudentId] = useState("");
+  const [code, setCode] = useState("");
+  const [stage, setStage] = useState("id"); // "id" | "code"
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
-  function handleConfirm() {
-    const trimmed = studentId.trim();
-    if (!STUDENT_ID_PATTERN.test(trimmed)) {
+  const mode = config?.methods?.mode || "claim";
+  const domain = config?.emailDomain || "ushs.hs.kr";
+
+  function normalized() {
+    return studentId.trim().toLowerCase();
+  }
+
+  async function post(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "요청에 실패했습니다.");
+    return data;
+  }
+
+  // 앞자리만 입력하는 모드: 확인을 누르면 곧바로 세션이 생깁니다.
+  async function claimId() {
+    const id = normalized();
+    if (!STUDENT_ID_PATTERN.test(id)) {
       setError("영문/숫자 2~30자로 입력해 주세요. (@ 앞부분만, 예: 23105)");
       return;
     }
+    setBusy(true);
     setError(null);
-    onSave(trimmed);
-    setEditing(false);
+    try {
+      await post("/api/auth/claim", { studentId: id });
+      await onLoggedIn();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  if (!editing && savedStudentId) {
-    return (
-      <div style={styles.identityBar}>
-        <span style={styles.identityText}>
-          <b>{savedStudentId}</b>@ushs.hs.kr 로 신청 중
-        </span>
-        <button style={styles.linkButton} onClick={() => setEditing(true)}>
-          변경
-        </button>
-      </div>
-    );
+  async function requestCode() {
+    const id = normalized();
+    if (!STUDENT_ID_PATTERN.test(id)) {
+      setError("영문/숫자 2~30자로 입력해 주세요. (@ 앞부분만, 예: 23105)");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await post("/api/auth/request-code", { studentId: id });
+      setStage("code");
+      setNotice(`${id}@${domain} 으로 6자리 코드를 보냈습니다. 10분 안에 입력해 주세요.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
+  async function submitCode() {
+    setBusy(true);
+    setError(null);
+    try {
+      await post("/api/auth/verify-code", { studentId: normalized(), code: code.trim() });
+      await onLoggedIn();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const onIdEnter = mode === "email" ? requestCode : claimId;
 
   return (
     <div style={{ marginBottom: 20 }}>
-      <div style={{ ...styles.identityEditRow, marginBottom: error ? 8 : 0 }}>
-        <div style={styles.identityInputWrap}>
-          <input
-            value={studentId}
-            onChange={(e) => setStudentId(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
-            maxLength={MAX_STUDENT_ID_LENGTH}
-            placeholder="예: 23105"
-            style={styles.identityInput}
-          />
-          <span style={styles.identitySuffix}>@ushs.hs.kr</span>
+      {stage === "id" && (
+        <div style={{ ...styles.identityEditRow, marginBottom: error || notice ? 8 : 0 }}>
+          <div style={styles.identityInputWrap}>
+            <input
+              value={studentId}
+              onChange={(e) => setStudentId(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !busy && onIdEnter()}
+              maxLength={MAX_STUDENT_ID_LENGTH}
+              placeholder="예: 23105"
+              style={styles.identityInput}
+            />
+            <span style={styles.identitySuffix}>@{domain}</span>
+          </div>
+          <button style={styles.primaryButtonSmall} disabled={busy} onClick={onIdEnter}>
+            {busy ? "확인 중…" : mode === "email" ? "코드 받기" : "확인"}
+          </button>
         </div>
-        <button style={styles.primaryButtonSmall} onClick={handleConfirm}>
-          확인
-        </button>
-      </div>
+      )}
+
+      {stage === "code" && (
+        <div style={{ ...styles.identityEditRow, marginBottom: error || notice ? 8 : 0 }}>
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ""))}
+            onKeyDown={(e) => e.key === "Enter" && !busy && submitCode()}
+            maxLength={6}
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="메일로 받은 6자리"
+            style={{ ...styles.identityInput, letterSpacing: "0.3em", textAlign: "center" }}
+          />
+          <button style={styles.primaryButtonSmall} disabled={busy || code.length !== 6} onClick={submitCode}>
+            {busy ? "확인 중…" : "로그인"}
+          </button>
+          <button
+            style={styles.linkButton}
+            onClick={() => {
+              setStage("id");
+              setCode("");
+              setNotice(null);
+            }}
+          >
+            다시
+          </button>
+        </div>
+      )}
+
+      {notice && <p style={{ ...styles.hint, color: "var(--dawn)" }}>{notice}</p>}
       {error && <p style={styles.identityError}>{error}</p>}
     </div>
   );
 }
 
-function SearchAndApply({ studentId, isMobile }) {
+function SearchAndApply({ authed, isMobile }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -212,21 +334,22 @@ function SearchAndApply({ studentId, isMobile }) {
     return () => clearTimeout(debounceRef.current);
   }, [query, runSearch]);
 
-  // 이메일 앞자리를 바꾸면 다른 사람 기준이 되므로 "신청됨" 표시를 초기화합니다.
+  // 로그인 상태가 바뀌면 "신청됨" 표시를 초기화합니다.
   useEffect(() => {
     setAppliedIds(new Set());
-  }, [studentId]);
+  }, [authed]);
 
   // 남은 신청 가능 개수 조회 (실패해도 화면을 막지 않고 표시만 생략합니다)
   useEffect(() => {
-    if (!studentId) {
+    if (!authed) {
       setQuota(null);
       return;
     }
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`/api/requests?scope=quota&studentId=${encodeURIComponent(studentId)}`);
+        // 학번을 붙이지 않습니다. 서버가 쿠키에서 알아냅니다.
+        const res = await fetch("/api/requests?scope=quota", { credentials: "same-origin" });
         const data = await res.json();
         if (!cancelled && res.ok) setQuota(data.quota);
       } catch {
@@ -236,7 +359,7 @@ function SearchAndApply({ studentId, isMobile }) {
     return () => {
       cancelled = true;
     };
-  }, [studentId]);
+  }, [authed]);
 
   // 검색 버튼/엔터로 바로 검색할 때는 대기 중이던 자동 검색 타이머를 먼저 취소합니다.
   // 안 그러면 400ms 뒤에 똑같은 검색이 한 번 더 나가서 API 호출을 두 배로 씁니다.
@@ -246,7 +369,7 @@ function SearchAndApply({ studentId, isMobile }) {
   }
 
   async function submitRequest(payload, applyKey) {
-    if (!studentId) {
+    if (!authed) {
       setMessage({ type: "error", text: "먼저 이메일 앞자리를 입력해 주세요." });
       return false;
     }
@@ -255,10 +378,16 @@ function SearchAndApply({ studentId, isMobile }) {
     try {
       const res = await fetch("/api/requests", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ studentId, ...payload }),
+        // studentId는 보내지 않습니다. 서버가 쿠키에서 확인합니다.
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        setMessage({ type: "error", text: "로그인이 만료되었습니다. 다시 로그인해 주세요." });
+        return false;
+      }
       if (data.quota) setQuota(data.quota); // 한도 초과 응답에도 최신 값이 들어옵니다
       if (!res.ok) {
         setMessage({ type: "error", text: data.error || "신청에 실패했습니다." });
@@ -287,6 +416,9 @@ function SearchAndApply({ studentId, isMobile }) {
         previewUrl: track.previewUrl,
         explicit: track.explicit,
         isManual: false,
+        // 검색 결과에 함께 내려온 서명. 이게 있어야만 서버가 신청을 받습니다.
+        // (곡명이나 19금 여부를 중간에 바꿔치기하는 걸 막습니다.)
+        trackToken: track.trackToken,
       },
       track.itunesTrackId
     );
@@ -489,21 +621,21 @@ function ManualRequestForm({ onSubmit, applying, onCancel }) {
   );
 }
 
-function MyRequests({ studentId, isMobile }) {
+function MyRequests({ authed, isMobile }) {
   const [requests, setRequests] = useState(null);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (!studentId) return;
+    if (!authed) return;
     let cancelled = false;
     setError(null);
     setRequests(null);
 
     (async () => {
       try {
-        const res = await fetch(
-          `/api/requests?scope=mine&studentId=${encodeURIComponent(studentId)}`
-        );
+        // 학번을 쿼리로 넘기지 않습니다. 예전에는 넘겼고, 그래서 아무나
+        // 남의 학번을 넣어 신청 내역을 볼 수 있었습니다.
+        const res = await fetch("/api/requests?scope=mine", { credentials: "same-origin" });
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok) throw new Error(data.error || "조회 실패");
@@ -517,10 +649,10 @@ function MyRequests({ studentId, isMobile }) {
     return () => {
       cancelled = true;
     };
-  }, [studentId]);
+  }, [authed]);
 
-  if (!studentId) {
-    return <p style={styles.hint}>이메일 앞자리를 먼저 입력해 주세요.</p>;
+  if (!authed) {
+    return <p style={styles.hint}>학교 계정으로 로그인하면 신청 현황을 볼 수 있어요.</p>;
   }
   if (error) {
     return <p style={{ ...styles.hint, color: "var(--signal)" }}>{error}</p>;

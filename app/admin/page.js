@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
 import AudioPreview from "@/app/components/AudioPreview";
 
@@ -13,7 +13,9 @@ const FILTERS = [
   { key: "all", label: "전체" },
 ];
 
-const PW_STORAGE_KEY = "onair_admin_pw";
+// 비밀번호를 브라우저에 저장하지 않습니다.
+// 예전에는 sessionStorage에 평문으로 뒀는데, JS가 읽을 수 있어 XSS 한 번이면 그대로 유출됐습니다.
+// 지금은 로그인 시 서버가 httpOnly 쿠키를 심어주고, 그 쿠키는 JS가 아예 못 읽습니다.
 
 // 서버 쪽 상한과 같은 값입니다. 여기서 미리 막아야 방송부가 길게 써 놓고
 // 저장 버튼을 누른 뒤에야 거절당하는 일이 없습니다.
@@ -34,61 +36,52 @@ export default function AdminPage() {
   const [authed, setAuthed] = useState(false);
   const [authError, setAuthError] = useState(null);
   const [busy, setBusy] = useState(false);
-  // 저장된 비밀번호를 확인하는 동안에는 로그인 화면을 잠깐 깜빡이지 않도록 대기 상태를 둡니다.
+  // 쿠키가 살아 있는지 확인하는 동안 로그인 화면이 깜빡이지 않도록 대기 상태를 둡니다.
   const [restoring, setRestoring] = useState(true);
 
-  // 저장된 비밀번호가 있어도 그대로 믿지 않고 서버에 한 번 확인합니다.
-  // (비밀번호가 바뀐 뒤에도 대시보드가 열려서, 모든 요청이 조용히 실패하고
-  //  신청이 하나도 없는 것처럼 보이던 문제를 막습니다.)
+  // 새로고침했을 때 쿠키가 아직 유효한지 서버에 물어봅니다.
+  // 비밀번호를 들고 있지 않으므로 이 확인은 쿠키만으로 이루어집니다.
   useEffect(() => {
-    const saved = window.sessionStorage.getItem(PW_STORAGE_KEY);
-    if (!saved) {
-      setRestoring(false);
-      return;
-    }
     let cancelled = false;
     (async () => {
-      const ok = await checkPassword(saved);
-      if (cancelled) return;
-      if (ok) {
-        setPassword(saved);
-        setAuthed(true);
-      } else {
-        window.sessionStorage.removeItem(PW_STORAGE_KEY);
+      try {
+        const res = await fetch("/api/admin/login", { credentials: "same-origin" });
+        if (!cancelled) setAuthed(res.ok);
+      } catch {
+        if (!cancelled) setAuthed(false);
+      } finally {
+        if (!cancelled) setRestoring(false);
       }
-      setRestoring(false);
     })();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  async function checkPassword(pw) {
-    try {
-      const res = await fetch("/api/admin/verify", { headers: { "x-admin-password": pw } });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }
-
   async function tryLogin() {
     if (!password) return;
     setAuthError(null);
     setBusy(true);
     try {
-      // 비밀번호 확인 전용 엔드포인트라 DB 상태와 무관하게 로그인할 수 있습니다.
-      const res = await fetch("/api/admin/verify", {
-        headers: { "x-admin-password": password },
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
       });
       if (res.ok) {
-        window.sessionStorage.setItem(PW_STORAGE_KEY, password);
+        // 화면에서도 비밀번호를 즉시 지웁니다. 메모리에 남겨둘 이유가 없습니다.
+        setPassword("");
         setAuthed(true);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        setAuthError(data.error || "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.");
       } else if (res.status === 401) {
         setAuthError("비밀번호가 올바르지 않습니다.");
       } else {
-        const data = await res.json().catch(() => ({}));
-        setAuthError(data.error || "로그인에 실패했습니다. 서버 설정을 확인해 주세요.");
+        setAuthError(data.error || "로그인에 실패했습니다.");
       }
     } catch {
       setAuthError("서버에 연결하지 못했습니다. 네트워크를 확인해 주세요.");
@@ -97,12 +90,11 @@ export default function AdminPage() {
     }
   }
 
-  // 사용 중 비밀번호가 바뀌었거나 세션이 무효해지면 다시 로그인 화면으로 돌립니다.
-  function handleAuthFail() {
-    window.sessionStorage.removeItem(PW_STORAGE_KEY);
+  // 세션이 만료되면(8시간) 다시 로그인 화면으로 돌립니다.
+  const handleAuthFail = useCallback(() => {
     setAuthed(false);
-    setAuthError("인증이 만료되었습니다. 비밀번호를 다시 입력해 주세요.");
-  }
+    setAuthError("로그인이 만료되었습니다. 비밀번호를 다시 입력해 주세요.");
+  }, []);
 
   if (restoring) {
     return (
@@ -123,6 +115,7 @@ export default function AdminPage() {
           <h1 style={styles.loginTitle}>방송부 관리 페이지</h1>
           <input
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !busy && tryLogin()}
@@ -138,10 +131,10 @@ export default function AdminPage() {
     );
   }
 
-  return <Dashboard password={password} onAuthFail={handleAuthFail} />;
+  return <Dashboard onAuthFail={handleAuthFail} />;
 }
 
-function Dashboard({ password, onAuthFail }) {
+function Dashboard({ onAuthFail }) {
   const isMobile = useIsMobile();
   const [filter, setFilter] = useState("pending");
   const [requests, setRequests] = useState(null);
@@ -150,26 +143,24 @@ function Dashboard({ password, onAuthFail }) {
   const [view, setView] = useState("dashboard"); // "dashboard" | "list" | "calendar" | "manual" | "blocklist" | "danger"
   const [loadError, setLoadError] = useState(null);
 
-  // 매 렌더마다 새 객체를 만들면 useCallback 의존성이 계속 바뀌므로 password 기준으로 고정합니다.
-  const authHeaders = useMemo(() => ({ "x-admin-password": password }), [password]);
-
   // 방송부 화면의 모든 요청이 거치는 공통 fetch.
-  // 401이면 곧바로 로그인 화면으로 돌려보내, "요청이 하나도 없는 것처럼 보이는" 상태를 없앱니다.
+  // 인증 헤더를 직접 붙이지 않습니다 — httpOnly 쿠키가 브라우저에 의해 자동으로 실려 갑니다.
+  // credentials: "same-origin"은 같은 출처에만 쿠키를 보낸다는 뜻입니다.
   const adminFetch = useCallback(
     async (url, options = {}) => {
       const res = await fetch(url, {
         ...options,
-        headers: { ...(options.headers || {}), ...authHeaders },
+        credentials: "same-origin",
       });
       if (res.status === 401) {
         onAuthFail();
-        throw new Error("인증이 만료되었습니다.");
+        throw new Error("로그인이 만료되었습니다.");
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "요청에 실패했습니다.");
       return data;
     },
-    [authHeaders, onAuthFail]
+    [onAuthFail]
   );
 
   const loadRequests = useCallback(async () => {
@@ -271,6 +262,20 @@ function Dashboard({ password, onAuthFail }) {
               {t.label}
             </button>
           ))}
+          {/* 공용 PC에서 자리를 뜰 때 세션을 즉시 끊을 수단이 필요합니다.
+              쿠키를 서버에서 지우므로, 브라우저를 닫지 않아도 로그아웃됩니다. */}
+          <button
+            style={{ ...styles.linkButton, color: "var(--signal)" }}
+            onClick={async () => {
+              try {
+                await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
+              } finally {
+                onAuthFail();
+              }
+            }}
+          >
+            로그아웃
+          </button>
         </div>
       </header>
 
@@ -1166,18 +1171,24 @@ function DangerZone({ adminFetch, onChange }) {
             {pendingScope === scope ? (
               <div style={styles.dangerConfirmBox}>
                 <p style={styles.dangerConfirmText}>
-                  아래 입력창에 <b>삭제확인</b> 이라고 정확히 입력하면 삭제가 실행됩니다.
+                  아래 입력창에 <b>삭제 확인 문구</b>를 정확히 입력해야 삭제가 실행됩니다.
+                  <br />
+                  <span style={{ color: "var(--paper-dim)" }}>
+                    문구는 서버 환경변수(ADMIN_RESET_PASSPHRASE)에만 있습니다. 모르면 방송부 담당자에게 문의하세요.
+                  </span>
                 </p>
                 <input
+                  type="password"
+                  autoComplete="off"
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
-                  placeholder="삭제확인"
+                  placeholder="삭제 확인 문구"
                   style={styles.smallInput}
                 />
                 <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                   <button
                     style={styles.deleteConfirmButton}
-                    disabled={busy || confirmText !== "삭제확인"}
+                    disabled={busy || confirmText.trim().length < 8}
                     onClick={() => runReset(scope)}
                   >
                     {busy ? "삭제 중…" : "최종 삭제 실행"}

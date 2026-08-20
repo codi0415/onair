@@ -25,7 +25,7 @@ import readline from "readline";
 
 const URL = process.env.WATCH_URL || "https://onair-three-beta.vercel.app";
 const PROBE_MS = 3 * 60 * 1000;
-const ROLLUP_MS = 10 * 60 * 1000;
+const ROLLUP_MS = 5 * 60 * 1000;
 const PROBE_QUERY = "aespa"; // 12시간 캐시에 걸리는 검색어 (외부 API를 부르지 않음)
 
 const START = Date.now();
@@ -113,7 +113,7 @@ function rollup() {
   const submit = win.paths["/api/requests"] || 0;
   const bad = win.err5 + win.dberr;
   console.log(
-    `${bad ? "🟠" : "✅"} ${t()} [10분] 페이지방문 ${home} · 검색 ${search}(점검 제외) · ` +
+    `${bad ? "🟠" : "✅"} ${t()} [${Math.round(ROLLUP_MS / 60000)}분] 페이지방문 ${home} · 검색 ${search}(점검 제외) · ` +
     `신청API ${submit} · 5xx ${win.err5} · 레이트리밋 ${win.rate} · DB오류 ${win.dberr}`
   );
   win = { err5: 0, err4: 0, rate: 0, dberr: 0, paths: {} };
