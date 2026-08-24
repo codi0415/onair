@@ -6,6 +6,7 @@ import { normalizeUrl, cleanText, isShortString } from "@/lib/validate";
 import { getDailyUsage, DAILY_LIMIT } from "@/lib/dailyQuota";
 import { requireStudent } from "@/lib/studentAuth";
 import { verifyTrackToken } from "@/lib/trackToken";
+import { dedupeBySong } from "@/lib/songKey";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -195,9 +196,11 @@ export async function GET(request) {
       return bad("조회에 실패했습니다.", 500);
     }
 
+    // 같은 곡을 여러 명이 신청하면 전원 승인되지만 방송은 한 번만 나갑니다.
+    // 목록에 같은 곡이 여러 줄 뜨면 학생 입장에서 오해하므로 곡 단위로 한 번만 보여줍니다.
     return NextResponse.json(
       {
-        requests: data.map((r) => ({
+        requests: dedupeBySong(data).map((r) => ({
           id: r.id,
           title: r.title,
           artist: r.artist,
@@ -238,5 +241,7 @@ export async function GET(request) {
     return bad("조회에 실패했습니다.", 500);
   }
 
+  // scope === "mine" 만 여기 도달합니다. "upcoming"은 위에서, "quota"는 228번째 줄에서 이미 처리했습니다.
+  // select에서 이미 필요한 필드만 골랐으므로(방송부 내부 정보인 keyword_flag_reason 등은 제외) 그대로 내려줍니다.
   return NextResponse.json({ requests: data }, { headers: NO_STORE });
 }
