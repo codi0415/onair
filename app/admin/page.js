@@ -361,7 +361,7 @@ function Dashboard({ onAuthFail }) {
       </header>
 
       {loadError && (
-        <div style={{ ...styles.messageBox, borderColor: "var(--signal)", color: "var(--signal)" }}>
+        <div style={{ ...styles.messageBox, border: "1px solid var(--signal)", color: "var(--signal)" }}>
           {loadError}
         </div>
       )}
@@ -763,7 +763,9 @@ function Panel({ title, badge, action, tone, children }) {
       className="onair-card"
       style={{
         ...styles.panel,
-        ...(tone === "warn" ? { borderColor: "var(--signal)" } : {}),
+        // border 축약형과 borderColor를 섞으면 tone이 바뀔 때 색이 잘못 남습니다(React 경고).
+        // 축약형은 축약형으로만 덮어씁니다.
+        ...(tone === "warn" ? { border: "1px solid var(--signal)" } : {}),
       }}
     >
       <div style={styles.panelHead}>
@@ -772,7 +774,9 @@ function Panel({ title, badge, action, tone, children }) {
           <span
             style={{
               ...styles.panelBadge,
-              ...(tone === "warn" ? { color: "var(--signal)", borderColor: "var(--signal)" } : {}),
+              ...(tone === "warn"
+                ? { color: "var(--signal)", border: "1px solid var(--signal)" }
+                : {}),
             }}
           >
             {badge}
@@ -1280,7 +1284,7 @@ function ManualAddForm({ adminFetch, onAdded }) {
         <div
           style={{
             ...styles.messageBox,
-            borderColor: message.type === "error" ? "var(--signal)" : "var(--ok)",
+            border: `1px solid ${message.type === "error" ? "var(--signal)" : "var(--ok)"}`,
             color: message.type === "error" ? "var(--signal)" : "var(--ok)",
           }}
         >
@@ -1387,7 +1391,7 @@ function DangerZone({ adminFetch, onChange }) {
         <div
           style={{
             ...styles.messageBox,
-            borderColor: message.type === "error" ? "var(--signal)" : "var(--ok)",
+            border: `1px solid ${message.type === "error" ? "var(--signal)" : "var(--ok)"}`,
             color: message.type === "error" ? "var(--signal)" : "var(--ok)",
           }}
         >
@@ -1731,6 +1735,10 @@ const styles = {
     display: "inline-flex",
     alignItems: "center",
     gap: 8,
+    // 이게 없으면 좁은 폭에서 "ON AIR · 방송부 관 / 리" 로 줄바꿈되어
+    // 알약 테두리가 두세 줄로 늘어납니다. 짧은 라벨이라 줄바꿈할 이유가 없습니다.
+    whiteSpace: "nowrap",
+    flexShrink: 0,
     fontFamily: "var(--font-display)",
     fontSize: 12,
     fontWeight: 700,
@@ -1760,7 +1768,7 @@ const styles = {
   linkButtonActive: {
     background: "var(--dawn)",
     color: "var(--ink)",
-    borderColor: "var(--dawn)",
+    border: "1px solid var(--dawn)",
   },
   filterRow: {
     display: "flex",
@@ -1784,7 +1792,7 @@ const styles = {
   filterButtonActive: {
     background: "var(--dawn)",
     color: "var(--ink)",
-    borderColor: "var(--dawn)",
+    border: "1px solid var(--dawn)",
   },
   filterCount: {
     fontSize: 11,
@@ -1797,7 +1805,8 @@ const styles = {
     lineHeight: 1.6,
   },
   messageBox: {
-    border: "1px solid",
+    // border는 호출부에서 색까지 포함해 지정합니다. 여기서 색 없는 축약형을 두면
+    // 호출부의 borderColor와 섞여 React가 "shorthand/non-shorthand 혼용" 경고를 냅니다.
     borderRadius: 10,
     padding: "10px 14px",
     fontSize: 13,
@@ -1838,6 +1847,13 @@ const styles = {
   cardTitle: {
     fontSize: 15,
     fontWeight: 700,
+    // 공백 없는 긴 제목(예: "Pneumono..._Extended_Remastered_Version")은
+    // 기본 규칙으로는 어디서도 끊기지 않아 카드를 뚫고 나갑니다.
+    // 실측: 375px 모바일에서 문서 폭이 725px로 늘어나 화면 전체에 가로 스크롤이 생겼습니다.
+    // SongRow의 songTitle은 말줄임(ellipsis)으로 처리했지만, 방송부는 제목 전체를 읽고
+    // 승인 여부를 판단해야 하므로 여기서는 자르지 않고 줄바꿈시킵니다.
+    overflowWrap: "anywhere",
+    minWidth: 0,
   },
   sortBar: {
     display: "flex",
@@ -1863,7 +1879,7 @@ const styles = {
   },
   sortButtonActive: {
     background: "var(--dawn)",
-    borderColor: "var(--dawn)",
+    border: "1px solid var(--dawn)",
     color: "var(--ink)",
   },
   countBadge: {
@@ -1906,6 +1922,7 @@ const styles = {
   cardArtist: {
     fontSize: 13,
     color: "var(--paper-dim)",
+    overflowWrap: "anywhere",
   },
   cardMeta: {
     fontSize: 11,
@@ -2005,7 +2022,7 @@ const styles = {
     cursor: "pointer",
   },
   presetButtonActive: {
-    borderColor: "var(--signal)",
+    border: "1px solid var(--signal)",
     color: "var(--signal)",
   },
   rejectHint: {

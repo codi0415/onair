@@ -463,12 +463,15 @@ function SearchAndApply({ authed, isMobile }) {
         <div
           style={{
             ...styles.messageBox,
-            borderColor:
+            // border 축약형과 borderColor를 섞으면 메시지 종류가 바뀔 때
+            // React가 borderColor만 지워 색이 잘못 남습니다.
+            border: `1px solid ${
               message.type === "error"
                 ? "var(--signal)"
                 : message.type === "notice"
                 ? "var(--dawn)"
-                : "var(--ok)",
+                : "var(--ok)"
+            }`,
             color:
               message.type === "error"
                 ? "var(--signal)"
@@ -892,7 +895,7 @@ const styles = {
     padding: "30px 0",
   },
   messageBox: {
-    border: "1px solid",
+    // border는 호출부에서 색까지 포함해 지정합니다.
     borderRadius: 10,
     padding: "10px 14px",
     fontSize: 13,

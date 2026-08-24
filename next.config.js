@@ -10,7 +10,12 @@
 //   (connect-src가 'self'뿐이라 XSS가 나도 데이터를 외부로 보낼 수 없습니다 — 여기가 실질적인 차단선입니다.)
 const csp = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  // 개발 서버(next dev)는 webpack HMR 때문에 eval을 씁니다.
+  // 'unsafe-eval'이 없으면 하이드레이션 자체가 CSP에 막혀 화면이 "불러오는 중…"에서 멈춥니다.
+  // 프로덕션 빌드는 eval을 쓰지 않으므로 배포본에는 들어가지 않습니다.
+  process.env.NODE_ENV === "development"
+    ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+    : "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com",
   // 앨범아트는 iTunes/Deezer CDN에서만 옵니다. 신청 본문에 임의 주소가 들어와도 여기서 막힙니다.
