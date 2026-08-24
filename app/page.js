@@ -33,6 +33,20 @@ const MAX_QUERY_LENGTH = 100; // app/api/search/route.js와 동일
 const MAX_SONG_TEXT_LENGTH = 200; // app/api/requests/route.js와 동일
 const PAGE_SIZE = 10; // 검색 결과를 한 번에 보여주는 개수 ("더보기"로 이만큼씩 추가)
 
+// --- 한시적 공지 ---
+// 주 3곡 전환을 알리는 안내입니다. 접속하면 먼저 뜨고, 확인을 눌러야 뒤 화면이 보입니다.
+// 아래 날짜(KST)까지만 뜨고 그 뒤에는 코드를 지우지 않아도 저절로 사라집니다.
+const NOTICE_LAST_DAY_KST = "2026-08-25"; // 이 날까지 표시 (8/24~8/25 이틀)
+const NOTICE_STORAGE_KEY = "onair_notice_ack_v1";
+const NOTICE_BODY =
+  "여러분들의 열렬한 신청으로 현재 신청곡이 너무 가득차 당분간 1주일당 3곡으로 전환될 예정입니다";
+const NOTICE_SIGN = "-병석쌤-";
+
+// 서버가 UTC로 돌아도 "한국 날짜"가 나오도록 오프셋을 직접 더합니다. (lib/weeklyQuota.js와 같은 방식)
+function todayKst() {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export default function StudentPage() {
   const isMobile = useIsMobile();
   // 로그인 상태는 서버(httpOnly 쿠키)가 알고 있습니다. 화면은 물어보기만 합니다.
@@ -41,6 +55,8 @@ export default function StudentPage() {
   const [session, setSession] = useState(null); // null = 확인 중, {authenticated, studentId}
   const [authConfig, setAuthConfig] = useState(null);
   const [tab, setTab] = useState("search");
+  // 서버 렌더 결과와 어긋나지 않도록 false로 시작해서 마운트 후에 정합니다.
+  const [showNotice, setShowNotice] = useState(false);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -53,6 +69,21 @@ export default function StudentPage() {
       return { authenticated: false };
     }
   }, []);
+
+  useEffect(() => {
+    // 공지 기간이 지났으면 확인 여부와 상관없이 띄우지 않습니다.
+    const today = todayKst();
+    if (today <= NOTICE_LAST_DAY_KST) {
+      // 하루에 한 번만 띄웁니다. 매번 띄우면 곡 하나 신청하는 데 계속 걸리적거리고,
+      // 확인을 영구 저장하면 첫날 본 학생이 둘째 날에는 못 보게 됩니다.
+      if (window.localStorage.getItem(NOTICE_STORAGE_KEY) !== today) setShowNotice(true);
+    }
+  }, []);
+
+  function dismissNotice() {
+    window.localStorage.setItem(NOTICE_STORAGE_KEY, todayKst());
+    setShowNotice(false);
+  }
 
   useEffect(() => {
     (async () => {
@@ -76,6 +107,7 @@ export default function StudentPage() {
 
   return (
     <div style={{ ...styles.page, padding: isMobile ? "0 14px 60px" : "0 20px 60px" }}>
+      {showNotice && <NoticeModal onConfirm={dismissNotice} isMobile={isMobile} />}
       <Header />
 
       {session === null ? (
@@ -113,6 +145,23 @@ export default function StudentPage() {
         {tab === "mine" && <MyRequests authed={authed} isMobile={isMobile} />}
         {tab === "upcoming" && <UpcomingList isMobile={isMobile} />}
       </main>
+    </div>
+  );
+}
+
+// 확인을 누르기 전에는 뒤쪽 화면을 가립니다. 신청 전에 반드시 한 번 읽게 하려는 공지라
+// 바깥을 눌러서 닫는 동작은 일부러 넣지 않았습니다.
+function NoticeModal({ onConfirm, isMobile }) {
+  return (
+    <div style={styles.noticeOverlay} role="dialog" aria-modal="true" aria-label="공지">
+      <div style={{ ...styles.noticeCard, padding: isMobile ? "24px 20px" : "28px 26px" }}>
+        <div style={styles.noticeBadge}>공지</div>
+        <p style={styles.noticeBody}>{NOTICE_BODY}</p>
+        <p style={styles.noticeSign}>{NOTICE_SIGN}</p>
+        <button style={styles.noticeButton} onClick={onConfirm} autoFocus>
+          확인
+        </button>
+      </div>
     </div>
   );
 }
@@ -448,12 +497,13 @@ function SearchAndApply({ authed, isMobile }) {
         <div style={styles.quotaBar}>
           {quota.remaining > 0 ? (
             <>
-              오늘 <b style={{ color: "var(--dawn)" }}>{quota.remaining}곡</b> 더 신청할 수 있어요
-              <span style={styles.quotaDim}> · 하루 {quota.limit}곡까지</span>
+              이번 주 <b style={{ color: "var(--dawn)" }}>{quota.remaining}곡</b> 더 신청할 수 있어요
+              <span style={styles.quotaDim}> · 일주일 {quota.limit}곡까지</span>
             </>
           ) : (
             <span style={{ color: "var(--signal)" }}>
-              오늘 신청 가능한 {quota.limit}곡을 모두 사용했습니다. 내일 다시 신청해 주세요.
+              이번 주 신청 가능한 {quota.limit}곡을 모두 사용했습니다. 다음 주 월요일에 다시 신청해
+              주세요.
             </span>
           )}
         </div>
@@ -746,6 +796,59 @@ function UpcomingList({ isMobile }) {
 }
 
 const styles = {
+  noticeOverlay: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(16, 21, 31, 0.82)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 20,
+    zIndex: 100,
+  },
+  noticeCard: {
+    background: "var(--ink-soft)",
+    border: "1px solid var(--ink-line)",
+    borderRadius: 16,
+    maxWidth: 420,
+    width: "100%",
+    textAlign: "center",
+  },
+  noticeBadge: {
+    display: "inline-block",
+    fontFamily: "var(--font-display)",
+    fontSize: 12,
+    fontWeight: 700,
+    letterSpacing: "0.08em",
+    color: "var(--ink)",
+    background: "var(--dawn)",
+    borderRadius: 999,
+    padding: "4px 12px",
+    marginBottom: 16,
+  },
+  noticeBody: {
+    fontSize: 15,
+    lineHeight: 1.7,
+    color: "var(--paper)",
+    margin: 0,
+  },
+  noticeSign: {
+    fontSize: 14,
+    color: "var(--paper-dim)",
+    margin: "12px 0 0",
+  },
+  noticeButton: {
+    width: "100%",
+    marginTop: 22,
+    background: "var(--dawn)",
+    color: "var(--ink)",
+    border: "none",
+    borderRadius: 12,
+    padding: "13px 0",
+    fontWeight: 700,
+    fontSize: 15,
+    cursor: "pointer",
+  },
   page: {
     minHeight: "100vh",
     maxWidth: 560,

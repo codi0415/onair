@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { checkMusixmatchExplicit } from "@/lib/musixmatch";
 import { checkKeywordBlocklist } from "@/lib/keywordFilter";
 import { normalizeUrl, cleanText, isShortString } from "@/lib/validate";
-import { getDailyUsage, DAILY_LIMIT } from "@/lib/dailyQuota";
+import { getWeeklyUsage, WEEKLY_LIMIT } from "@/lib/weeklyQuota";
 import { requireStudent } from "@/lib/studentAuth";
 import { verifyTrackToken } from "@/lib/trackToken";
 import { dedupeBySong } from "@/lib/songKey";
@@ -88,8 +88,8 @@ export async function POST(request) {
     previewUrlValue = preview.ok ? preview.value : null;
   }
 
-  // ── 하루 신청 한도 ────────────────────────────────────────────────────────
-  const quota = await getDailyUsage(studentId);
+  // ── 주간 신청 한도 ────────────────────────────────────────────────────────
+  const quota = await getWeeklyUsage(studentId);
   if (quota.unknown) {
     // 셀 수 없으면 통과시키지 않습니다. 예전에는 여기서 그냥 통과시켜,
     // DB가 흔들리는 동안 한도가 통째로 사라졌습니다.
@@ -97,7 +97,10 @@ export async function POST(request) {
   }
   if (quota.remaining <= 0) {
     return NextResponse.json(
-      { error: `하루에 ${DAILY_LIMIT}곡까지 신청할 수 있습니다. 내일 다시 신청해 주세요.`, quota },
+      {
+        error: `일주일에 ${WEEKLY_LIMIT}곡까지 신청할 수 있습니다. 다음 주 월요일에 다시 신청해 주세요.`,
+        quota,
+      },
       { status: 429, headers: NO_STORE }
     );
   }
@@ -226,7 +229,7 @@ export async function GET(request) {
   const studentId = auth.studentId;
 
   if (scope === "quota") {
-    return NextResponse.json({ quota: await getDailyUsage(studentId) }, { headers: NO_STORE });
+    return NextResponse.json({ quota: await getWeeklyUsage(studentId) }, { headers: NO_STORE });
   }
 
   const { data, error } = await supabaseAdmin
