@@ -3,7 +3,13 @@
 import { useState, useEffect, useCallback } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
 import AudioPreview from "@/app/components/AudioPreview";
-import { groupBySong, dedupeBySong } from "@/lib/songKey";
+import {
+  songKey,
+  groupBySong,
+  dedupeBySong,
+  buildBroadcastIndex,
+  findRebroadcasts,
+} from "@/lib/songKey";
 
 const FILTERS = [
   { key: "pending", label: "검토 대기" },
@@ -298,6 +304,12 @@ function Dashboard({ onAuthFail }) {
   // 같은 곡을 신청한 건들을 한 묶음으로. 방송은 한 번만 나가므로 카드도 하나여야 합니다.
   const groups = filtered === null ? null : sortGroups(groupBySong(filtered), listSort);
 
+  // 이미 방송된 곡 색인. 필터와 무관하게 **전체** 신청에서 만들어야
+  // "검토 대기"만 보고 있어도 과거 방송과 겹치는지 알 수 있습니다.
+  const todayKey = localDateKey(new Date());
+  const broadcastIndex =
+    requests === null ? new Map() : buildBroadcastIndex(requests, todayKey);
+
   const TABS = [
     { key: "dashboard", label: "대시보드" },
     { key: "list", label: "목록" },
@@ -433,6 +445,8 @@ function Dashboard({ onAuthFail }) {
                 onUpdate={updateRequests}
                 onDelete={deleteRequests}
                 isMobile={isMobile}
+                broadcastIndex={broadcastIndex}
+                todayKey={todayKey}
               />
             ))}
           </ul>
@@ -507,6 +521,14 @@ function DashboardOverview({ requests, onUpdate, onGoToList, onGoToView, isMobil
     .filter((g) => g.length > 1)
     .sort((a, b) => b.length - a.length)
     .slice(0, 5);
+
+  // 이미 방송된 곡과 겹치는 신청. 승인 전에 걸러야 같은 곡이 두 번 나가지 않습니다.
+  const broadcastIndex = buildBroadcastIndex(requests, today);
+  const rebroadcasts = findRebroadcasts(
+    groupBySong(requests.filter((r) => r.status !== "rejected")),
+    broadcastIndex,
+    today
+  );
 
   return (
     <div style={styles.dash}>
@@ -630,6 +652,32 @@ function DashboardOverview({ requests, onUpdate, onGoToList, onGoToView, isMobil
                 }
               />
             ))}
+          </Panel>
+        )}
+
+        {/* 이미 방송된 곡과 겹치는 신청 — 그냥 두면 같은 곡이 또 나갑니다 */}
+        {rebroadcasts.length > 0 && (
+          <Panel title="이미 방송된 곡" badge={`${rebroadcasts.length}곡`} tone="warn">
+            {rebroadcasts.slice(0, 6).map(({ group: g, info }) => (
+              <SongRow
+                key={g[0].id}
+                request={g[0]}
+                meta={
+                  info.date
+                    ? `${friendlyDate(info.date)} 방송${info.count > 1 ? ` · 총 ${info.count}회` : ""}`
+                    : "이전에 방송됨"
+                }
+                action={
+                  <button style={styles.rowGhostButton} onClick={() => onGoToList(g[0].status)}>
+                    보기
+                  </button>
+                }
+                highlight
+              />
+            ))}
+            {rebroadcasts.length > 6 && (
+              <EmptyNote>외 {rebroadcasts.length - 6}곡 더 있습니다.</EmptyNote>
+            )}
           </Panel>
         )}
 
@@ -769,7 +817,7 @@ function EmptyNote({ children }) {
   return <p style={styles.emptyNote}>{children}</p>;
 }
 
-function RequestCard({ group, onUpdate, onDelete, isMobile }) {
+function RequestCard({ group, onUpdate, onDelete, isMobile, broadcastIndex, todayKey }) {
   // 같은 곡을 여러 명이 신청했으면 group에 여러 건이 들어옵니다.
   // 대표(r)는 가장 먼저 신청한 건이고, 처리는 항상 그룹 전체(ids)에 적용합니다.
   const r = group[0];
@@ -793,6 +841,16 @@ function RequestCard({ group, onUpdate, onDelete, isMobile }) {
   const requesters = group
     .filter((x) => x.student_id !== "방송부")
     .map((x) => x.student_id);
+
+  // 이미 방송된 곡과 겹치는지. 자기 자신(지난 배정일의 scheduled)은 제외해야
+  // 방송 기록에 스스로 경고가 붙습니다.
+  const isPastBroadcast =
+    r.status === "played" ||
+    (r.status === "scheduled" && r.scheduled_date && r.scheduled_date < todayKey);
+  const rebroadcast =
+    !isPastBroadcast && r.status !== "rejected"
+      ? broadcastIndex?.get(songKey(r.title, r.artist))
+      : null;
 
   return (
     <li style={styles.card}>
@@ -834,6 +892,18 @@ function RequestCard({ group, onUpdate, onDelete, isMobile }) {
           </div>
         </div>
       </div>
+
+      {rebroadcast && (
+        <div style={styles.rebroadcastBox}>
+          🔁 이미 방송된 곡입니다
+          {rebroadcast.date ? ` — ${friendlyDate(rebroadcast.date)} 방송` : ""}
+          {rebroadcast.count > 1 ? ` (총 ${rebroadcast.count}회)` : ""}
+          <div style={styles.rebroadcastHint}>
+            같은 곡을 또 내보내도 괜찮은지 확인해 주세요. 반려한다면 사유에
+            &ldquo;최근에 이미 방송된 곡입니다&rdquo;를 쓰면 학생에게 그대로 전달됩니다.
+          </div>
+        </div>
+      )}
 
       {needsReview && (
         <div style={styles.warningBox}>
@@ -1841,6 +1911,35 @@ const styles = {
     fontSize: 11,
     color: "var(--paper-dim)",
     marginTop: 4,
+  },
+  // 재방송 경고. "확인 필요"(빨강)와 성격이 달라 색을 구분합니다.
+  // 빨강은 "부적절할 수 있음", 주황은 "괜찮지만 중복임" — 방송부가 둘을 헷갈리면 안 됩니다.
+  rebroadcastBox: {
+    background: "rgba(255,180,84,0.12)",
+    border: "1px solid var(--dawn)",
+    color: "var(--dawn)",
+    borderRadius: 8,
+    padding: "8px 12px",
+    fontSize: 12,
+    marginBottom: 10,
+    fontWeight: 600,
+  },
+  rebroadcastHint: {
+    marginTop: 4,
+    fontSize: 11,
+    fontWeight: 400,
+    lineHeight: 1.6,
+    color: "var(--paper-dim)",
+  },
+  rowGhostButton: {
+    flexShrink: 0,
+    background: "transparent",
+    border: "1px solid var(--ink-line)",
+    color: "var(--paper-dim)",
+    borderRadius: 7,
+    padding: "5px 10px",
+    fontSize: 12,
+    cursor: "pointer",
   },
   warningBox: {
     background: "rgba(255,90,78,0.12)",

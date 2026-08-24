@@ -14,8 +14,11 @@ const csp = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com",
   // 앨범아트는 iTunes/Deezer CDN에서만 옵니다. 신청 본문에 임의 주소가 들어와도 여기서 막힙니다.
+  // Apple은 이미지(mzstatic)와 오디오(itunes.apple.com)를 다른 도메인에서 서빙하므로
+  // media-src에 audio-ssl.itunes.apple.com 을 반드시 넣어야 미리듣기가 재생됩니다.
+  // lib/validate.js의 ALLOWED_MEDIA_HOSTS와 항상 같이 맞추세요.
   "img-src 'self' data: https://*.mzstatic.com https://*.dzcdn.net",
-  "media-src 'self' https://*.mzstatic.com https://*.dzcdn.net",
+  "media-src 'self' https://*.mzstatic.com https://*.itunes.apple.com https://*.dzcdn.net",
   // 브라우저가 직접 통신해야 하는 외부 출처가 없습니다.
   // 이 한 줄 덕분에, 설령 XSS가 뚫려도 훔친 데이터를 외부로 보낼 수 없습니다.
   "connect-src 'self'",
