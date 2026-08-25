@@ -19,7 +19,11 @@ function formatTime(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export default function AudioPreview({ src, compact = false }) {
+// variant="light"는 학생 화면(밝은 슬레이트 테마)용입니다.
+// 재생/탐색 로직은 그대로 두고 색과 치수만 갈아끼웁니다 —
+// 로직을 복사해 두 벌로 만들면 한쪽만 고쳐지는 일이 반드시 생깁니다.
+export default function AudioPreview({ src, compact = false, variant = "dark" }) {
+  const light = variant === "light";
   const audioRef = useRef(null);
   const trackRef = useRef(null);
   const [playing, setPlaying] = useState(false);
@@ -105,11 +109,21 @@ export default function AudioPreview({ src, compact = false }) {
   const progress = duration ? (current / duration) * 100 : 0;
 
   if (failed) {
-    return <div style={styles.failed}>미리듣기를 재생할 수 없습니다.</div>;
+    return (
+      <div style={{ ...styles.failed, ...(light ? styles.failedLight : {}) }}>
+        미리듣기를 재생할 수 없습니다.
+      </div>
+    );
   }
 
   return (
-    <div style={{ ...styles.wrap, ...(compact ? styles.wrapCompact : {}) }}>
+    <div
+      style={{
+        ...styles.wrap,
+        ...(compact ? styles.wrapCompact : {}),
+        ...(light ? styles.wrapLight : {}),
+      }}
+    >
       <audio
         ref={audioRef}
         src={src}
@@ -128,7 +142,11 @@ export default function AudioPreview({ src, compact = false }) {
       <button
         type="button"
         onClick={toggle}
-        style={{ ...styles.playButton, ...(playing ? styles.playButtonActive : {}) }}
+        style={{
+          ...styles.playButton,
+          ...(light ? styles.playButtonLight : {}),
+          ...(playing ? (light ? styles.playButtonLightActive : styles.playButtonActive) : {}),
+        }}
         aria-label={playing ? "미리듣기 일시정지" : "미리듣기 재생"}
       >
         {playing ? <PauseIcon /> : <PlayIcon />}
@@ -148,13 +166,20 @@ export default function AudioPreview({ src, compact = false }) {
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
-        style={styles.track}
+        style={{ ...styles.track, ...(light ? styles.trackLight : {}) }}
       >
-        <div style={styles.trackBase}>
-          <div style={{ ...styles.trackFill, width: `${progress}%` }} />
+        <div style={{ ...styles.trackBase, ...(light ? styles.trackBaseLight : {}) }}>
+          <div
+            style={{
+              ...styles.trackFill,
+              ...(light ? styles.trackFillLight : {}),
+              width: `${progress}%`,
+            }}
+          />
           <div
             style={{
               ...styles.thumb,
+              ...(light ? styles.thumbLight : {}),
               left: `${progress}%`,
               opacity: playing || seeking || current > 0 ? 1 : 0,
             }}
@@ -162,8 +187,14 @@ export default function AudioPreview({ src, compact = false }) {
         </div>
       </div>
 
-      <span style={styles.time}>
-        {formatTime(current)} <span style={styles.timeDim}>/ {formatTime(duration)}</span>
+      <span style={{ ...styles.time, ...(light ? styles.timeLight : {}) }}>
+        {light ? (
+          formatTime(duration ? duration - current : 0)
+        ) : (
+          <>
+            {formatTime(current)} <span style={styles.timeDim}>/ {formatTime(duration)}</span>
+          </>
+        )}
       </span>
     </div>
   );
@@ -201,6 +232,15 @@ const styles = {
     padding: "5px 12px 5px 5px",
     gap: 8,
   },
+  // 밝은 테마에서는 플레이어를 알약 상자에 담지 않습니다.
+  // 카드 안에 컨트롤 줄이 그대로 놓여야 곡 정보가 계속 주인공으로 남습니다.
+  wrapLight: {
+    background: "transparent",
+    border: "0",
+    borderRadius: 0,
+    padding: 0,
+    gap: 9,
+  },
   playButton: {
     flexShrink: 0,
     width: 32,
@@ -220,6 +260,18 @@ const styles = {
     // 재생 중일 때는 살짝 빛나게 해서 여러 카드 중 어느 게 나오는 중인지 바로 보이게 합니다.
     boxShadow: "0 0 0 4px rgba(255,180,84,0.18)",
   },
+  playButtonLight: {
+    width: 30,
+    height: 30,
+    background: "#fff",
+    border: "1px solid var(--st-line-3, #d3dae1)",
+    color: "var(--st-ink-2, #3b4753)",
+  },
+  playButtonLightActive: {
+    background: "var(--st-green, #3aa564)",
+    border: "1px solid var(--st-green, #3aa564)",
+    color: "#fff",
+  },
   track: {
     flex: 1,
     minWidth: 40,
@@ -229,12 +281,21 @@ const styles = {
     cursor: "pointer",
     touchAction: "none", // 모바일에서 끌어서 탐색할 때 화면이 같이 스크롤되지 않도록
   },
+  trackLight: {
+    height: 16,
+    minWidth: 30,
+  },
   trackBase: {
     position: "relative",
     width: "100%",
     height: 4,
     borderRadius: 999,
     background: "var(--ink-line)",
+  },
+  trackBaseLight: {
+    height: 3,
+    borderRadius: 2,
+    background: "var(--st-rule, #e8edf1)",
   },
   trackFill: {
     position: "absolute",
@@ -243,6 +304,10 @@ const styles = {
     height: "100%",
     borderRadius: 999,
     background: "var(--dawn)",
+  },
+  trackFillLight: {
+    background: "var(--st-green, #3aa564)",
+    borderRadius: 2,
   },
   thumb: {
     position: "absolute",
@@ -257,6 +322,13 @@ const styles = {
     transition: "opacity 0.15s ease",
     pointerEvents: "none",
   },
+  thumbLight: {
+    width: 8,
+    height: 8,
+    marginLeft: -4,
+    background: "var(--st-green, #3aa564)",
+    border: "2px solid #fff",
+  },
   time: {
     flexShrink: 0,
     fontSize: 11,
@@ -267,9 +339,19 @@ const styles = {
   timeDim: {
     color: "var(--paper-dim)",
   },
+  timeLight: {
+    fontFamily: "var(--st-mono, monospace)",
+    fontSize: 10.5,
+    color: "var(--st-faint, #a3aeb9)",
+  },
   failed: {
     fontSize: 12,
     color: "var(--paper-dim)",
     padding: "8px 0",
+  },
+  failedLight: {
+    color: "var(--st-mute, #8b97a3)",
+    padding: "6px 0",
+    fontSize: 11.5,
   },
 };

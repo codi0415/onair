@@ -1,8 +1,16 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useIsMobile } from "@/lib/useIsMobile";
 import AudioPreview from "@/app/components/AudioPreview";
+import { songKey } from "@/lib/songKey";
+import { kstDateKey, kstWeekDays } from "@/lib/kstWeek";
+
+// 화면 구성은 Claude Design 프로젝트 "온에어 기상곡 신청 사이트"의
+// `ON AIR 기상곡 신청.dc.html` / `OnAirApp.dc.html` 시안(1a 확정안)을 따릅니다.
+//   · 밝은 슬레이트 지면(#f1f4f7) + 흰 카드, 시그널은 초록 하나
+//   · 곡 신청 / 내 신청 현황 / 방송 예정곡 세 화면
+//   · 폭에 따라 하단 탭 → 상단 탭 → 좌측 레일로 전환 (전환은 globals.css의 미디어 쿼리)
+//   · 직접 등록은 검색 결과 맨 아래 카드로 (시안의 manual-entry="bottom")
 
 const TABS = [
   { key: "search", label: "곡 신청" },
@@ -10,19 +18,21 @@ const TABS = [
   { key: "upcoming", label: "방송 예정곡" },
 ];
 
-const STATUS_LABEL = {
-  pending: { text: "검토 대기", color: "var(--paper-dim)" },
-  approved: { text: "승인됨", color: "var(--ok)" },
-  rejected: { text: "반려됨", color: "var(--signal)" },
-  scheduled: { text: "방송 예정", color: "var(--dawn)" },
-  played: { text: "방송 완료", color: "var(--paper-dim)" },
+// 저장소의 상태값(5종) → 시안의 상태 칩.
+// 시안은 pending을 "방송부 검토 중"으로 부릅니다. 학생 입장에서 "검토 대기"보다
+// 지금 무슨 일이 일어나는지가 분명해서 그대로 가져왔습니다.
+const STATUS_CHIP = {
+  pending: { label: "방송부 검토 중", bg: "var(--st-amber-soft)", fg: "var(--st-amber-deep)" },
+  approved: { label: "승인됨 · 날짜 조율 중", bg: "var(--st-green-soft)", fg: "var(--st-green-deep)" },
+  scheduled: { label: "승인 · 방송 예정", bg: "var(--st-green-soft)", fg: "var(--st-green-deep)" },
+  rejected: { label: "반려", bg: "var(--st-red-soft)", fg: "var(--st-red-deep)" },
+  played: { label: "방송 완료", bg: "#f2f4f7", fg: "var(--st-mute-2)" },
 };
-
-const UNKNOWN_STATUS = { text: "알 수 없음", color: "var(--paper-dim)" };
+const UNKNOWN_CHIP = { label: "알 수 없음", bg: "#eef1f5", fg: "var(--st-dim)" };
 
 // 나중에 상태값이 하나 추가되어도 학생 화면이 통째로 깨지지 않도록 기본값을 둡니다.
-function statusLabel(status) {
-  return STATUS_LABEL[status] || UNKNOWN_STATUS;
+function statusChip(status) {
+  return STATUS_CHIP[status] || UNKNOWN_CHIP;
 }
 
 // 서버(app/api/requests/route.js)의 STUDENT_ID_PATTERN과 같은 규칙입니다.
@@ -42,21 +52,98 @@ const NOTICE_BODY =
   "여러분들의 열렬한 신청으로 현재 신청곡이 너무 가득차 당분간 1주일당 3곡으로 전환될 예정입니다";
 const NOTICE_SIGN = "-병석쌤-";
 
-// 서버가 UTC로 돌아도 "한국 날짜"가 나오도록 오프셋을 직접 더합니다. (lib/weeklyQuota.js와 같은 방식)
-function todayKst() {
-  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// 앨범아트가 없는 곡(직접 등록곡 등)을 곡명 첫 글자 타일로 대신할 때 쓰는 색.
+// 빈 회색 네모가 줄지어 있으면 어느 카드가 어느 곡인지 눈으로 구분이 안 됩니다.
+const TINTS = [
+  "oklch(0.62 0.14 145)",
+  "oklch(0.62 0.14 85)",
+  "oklch(0.62 0.14 250)",
+  "oklch(0.62 0.14 25)",
+  "oklch(0.62 0.14 310)",
+  "oklch(0.62 0.14 190)",
+];
+
+// 같은 곡은 어느 화면에서든 같은 색이어야 합니다. 그래서 난수가 아니라 곡명에서 뽑습니다.
+function tintFor(text) {
+  let h = 0;
+  for (const ch of String(text || "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return TINTS[h % TINTS.length];
+}
+
+function initialOf(title) {
+  return String(title || "").trim()[0] || "♪";
+}
+
+const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+
+function splitKey(dateKey) {
+  const [y, m, d] = String(dateKey).split("-").map(Number);
+  return { y, m, d };
+}
+
+// "2026-08-25" → "8월 25일"
+function monthDay(dateKey) {
+  if (!dateKey) return "";
+  const { m, d } = splitKey(dateKey);
+  if (!m || !d) return dateKey;
+  return `${m}월 ${d}일`;
+}
+
+// "2026-08-25" → "08.25" (시안의 방송 예정곡 날짜 표기)
+function dotDate(dateKey) {
+  if (!dateKey) return "";
+  const { m, d } = splitKey(dateKey);
+  if (!m || !d) return dateKey;
+  return `${String(m).padStart(2, "0")}.${String(d).padStart(2, "0")}`;
+}
+
+function weekdayOf(dateKey) {
+  const { y, m, d } = splitKey(dateKey);
+  const date = new Date(y, m - 1, d);
+  return Number.isNaN(date.getTime()) ? "" : WEEKDAYS[date.getDay()];
+}
+
+// 내 신청 카드의 한 줄 요약. 지금 어느 단계인지가 날짜와 함께 보여야 합니다.
+function metaFor(r) {
+  if (r.scheduled_date) {
+    const when = `${monthDay(r.scheduled_date)} (${weekdayOf(r.scheduled_date)})`;
+    return r.status === "played" ? `${when} 방송됨` : `${when} 방송 예정`;
+  }
+  const created = kstDateKey(r.created_at);
+  return created ? `${monthDay(created)} 신청` : "";
 }
 
 export default function StudentPage() {
-  const isMobile = useIsMobile();
   // 로그인 상태는 서버(httpOnly 쿠키)가 알고 있습니다. 화면은 물어보기만 합니다.
   // 예전에는 학번을 localStorage에 넣고 그대로 신청에 썼는데,
   // 그건 신원 확인이 아니라 그냥 이름표라서 아무나 남의 학번을 쓸 수 있었습니다.
   const [session, setSession] = useState(null); // null = 확인 중, {authenticated, studentId}
   const [authConfig, setAuthConfig] = useState(null);
   const [tab, setTab] = useState("search");
+  // 로그인하지 않고 방송 예정곡만 보러 들어온 경우. 시안에는 없는 상태지만,
+  // 지금까지 로그인 없이 볼 수 있던 화면을 이번 개편으로 잠가버리지 않기 위해 남겼습니다.
+  const [guest, setGuest] = useState(false);
   // 서버 렌더 결과와 어긋나지 않도록 false로 시작해서 마운트 후에 정합니다.
   const [showNotice, setShowNotice] = useState(false);
+
+  // 세 화면이 같은 숫자를 보여주므로(탭 옆 개수, 헤더 잔여 알약, 레일 카드)
+  // 데이터를 탭 안이 아니라 여기서 한 번만 받습니다.
+  const [quota, setQuota] = useState(null);
+  const [mine, setMine] = useState(null);
+  const [mineError, setMineError] = useState(null);
+  const [upcoming, setUpcoming] = useState(null);
+  const [upcomingError, setUpcomingError] = useState(null);
+
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
+
+  const flash = useCallback((text, tone = "ok") => {
+    clearTimeout(toastTimer.current);
+    setToast({ text, tone });
+    toastTimer.current = setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -72,7 +159,7 @@ export default function StudentPage() {
 
   useEffect(() => {
     // 공지 기간이 지났으면 확인 여부와 상관없이 띄우지 않습니다.
-    const today = todayKst();
+    const today = kstDateKey();
     if (today <= NOTICE_LAST_DAY_KST) {
       // 하루에 한 번만 띄웁니다. 매번 띄우면 곡 하나 신청하는 데 계속 걸리적거리고,
       // 확인을 영구 저장하면 첫날 본 학생이 둘째 날에는 못 보게 됩니다.
@@ -81,7 +168,7 @@ export default function StudentPage() {
   }, []);
 
   function dismissNotice() {
-    window.localStorage.setItem(NOTICE_STORAGE_KEY, todayKst());
+    window.localStorage.setItem(NOTICE_STORAGE_KEY, kstDateKey());
     setShowNotice(false);
   }
 
@@ -97,64 +184,266 @@ export default function StudentPage() {
     refreshSession();
   }, [refreshSession]);
 
+  const authed = session?.authenticated === true;
+
+  const loadQuota = useCallback(async () => {
+    try {
+      // 학번을 붙이지 않습니다. 서버가 쿠키에서 알아냅니다.
+      const res = await fetch("/api/requests?scope=quota", { credentials: "same-origin" });
+      const data = await res.json();
+      if (res.ok) setQuota(data.quota);
+    } catch {
+      /* 표시용 부가 정보라 조용히 넘어갑니다 */
+    }
+  }, []);
+
+  const loadMine = useCallback(async () => {
+    setMineError(null);
+    try {
+      // 학번을 쿼리로 넘기지 않습니다. 예전에는 넘겼고, 그래서 아무나
+      // 남의 학번을 넣어 신청 내역을 볼 수 있었습니다.
+      const res = await fetch("/api/requests?scope=mine", { credentials: "same-origin" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "조회 실패");
+      setMine(data.requests || []);
+    } catch {
+      // 여기서 안 잡으면 화면이 "불러오는 중…"에서 영영 멈춥니다.
+      setMineError("신청 현황을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authed) {
+      setQuota(null);
+      setMine(null);
+      return;
+    }
+    loadQuota();
+    loadMine();
+  }, [authed, loadQuota, loadMine]);
+
+  // 방송 예정곡은 공개 정보라 로그인 여부와 무관하게 받아둡니다.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/requests?scope=upcoming");
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) throw new Error(data.error || "조회 실패");
+        setUpcoming(data.requests || []);
+      } catch {
+        if (!cancelled) setUpcomingError("방송 예정곡을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     setSession({ authenticated: false });
+    setGuest(false);
     setTab("search");
   }
 
-  const authed = session?.authenticated === true;
+  const domain = authConfig?.emailDomain || "ushs.hs.kr";
+
+  // 로그인 화면(시안의 isLogin). 세션 확인이 끝나기 전에는 아무것도 정하지 않습니다 —
+  // 로그인 화면을 먼저 그렸다가 곧바로 앱으로 바뀌면 그게 더 어수선합니다.
+  if (session === null) {
+    return (
+      <div className="st-root">
+        <div style={styles.bootWrap}>
+          <span className="st-dot" style={{ width: 9, height: 9 }} />
+          <span style={styles.bootText}>불러오는 중…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authed && !guest) {
+    return (
+      <div className="st-root">
+        {showNotice && <NoticeModal onConfirm={dismissNotice} />}
+        <LoginScreen
+          config={authConfig}
+          onLoggedIn={refreshSession}
+          onBrowse={() => {
+            setGuest(true);
+            setTab("upcoming");
+          }}
+        />
+      </div>
+    );
+  }
+
+  const upcomingCount = upcoming?.length ?? 0;
+  const navItems = TABS.map((t) => ({
+    ...t,
+    active: t.key === tab,
+    count:
+      t.key === "mine"
+        ? authed && mine
+          ? String(mine.length)
+          : ""
+        : t.key === "upcoming"
+        ? upcomingCount
+          ? String(upcomingCount)
+          : ""
+        : "",
+    go: () => setTab(t.key),
+  }));
+
+  const pageTitle = (TABS.find((t) => t.key === tab) || TABS[0]).label;
 
   return (
-    <div style={{ ...styles.page, padding: isMobile ? "0 14px 60px" : "0 20px 60px" }}>
-      {showNotice && <NoticeModal onConfirm={dismissNotice} isMobile={isMobile} />}
-      <Header />
+    <div className="st-root">
+      {showNotice && <NoticeModal onConfirm={dismissNotice} />}
 
-      {session === null ? (
-        <p style={styles.hint}>불러오는 중…</p>
-      ) : authed ? (
-        <div style={styles.identityBar}>
-          <span style={styles.identityText}>
-            <b>{session.studentId}</b>@{authConfig?.emailDomain || "ushs.hs.kr"} 로 신청 중
-          </span>
-          <button style={styles.linkButton} onClick={handleLogout}>
-            변경
-          </button>
+      <div className="st-shell">
+        <Rail
+          navItems={navItems}
+          quota={quota}
+          authed={authed}
+          studentId={session?.studentId}
+          domain={domain}
+          onLogout={handleLogout}
+          onLogin={() => setGuest(false)}
+        />
+
+        <div className="st-maincol">
+          <header className="st-header">
+            <div className="st-headinner">
+              <h1 className="st-pagetitle" style={styles.pageTitle}>
+                {pageTitle}
+              </h1>
+              <div className="st-headlogo" style={styles.headLogo}>
+                <span className="st-dot" style={{ width: 8, height: 8 }} />
+                <span style={styles.logoWord}>on air</span>
+              </div>
+
+              <nav className="st-topnav" style={styles.topNav}>
+                {navItems.map((n) => (
+                  <button
+                    key={n.key}
+                    onClick={n.go}
+                    style={{
+                      ...styles.topNavButton,
+                      background: n.active ? "var(--st-bg)" : "transparent",
+                      color: n.active ? "var(--st-ink)" : "var(--st-mute)",
+                      fontWeight: n.active ? 600 : 400,
+                    }}
+                  >
+                    {n.label}
+                  </button>
+                ))}
+              </nav>
+
+              <div style={styles.headRight}>
+                {authed ? (
+                  <QuotaPill quota={quota} />
+                ) : (
+                  <button style={styles.headLoginButton} onClick={() => setGuest(false)}>
+                    로그인
+                  </button>
+                )}
+                {authed && (
+                  <button
+                    className="st-headaccount"
+                    style={styles.headAccount}
+                    onClick={handleLogout}
+                  >
+                    {session.studentId} · 나가기
+                  </button>
+                )}
+              </div>
+            </div>
+          </header>
+
+          <main className="st-main">
+            <div className="st-mainwrap">
+              {tab === "search" && (
+                <SearchTab
+                  authed={authed}
+                  quota={quota}
+                  onQuota={setQuota}
+                  onRequested={() => {
+                    loadQuota();
+                    loadMine();
+                  }}
+                  flash={flash}
+                  onNeedLogin={() => setGuest(false)}
+                />
+              )}
+              {tab === "mine" && (
+                <MineTab
+                  authed={authed}
+                  quota={quota}
+                  requests={mine}
+                  error={mineError}
+                  onNeedLogin={() => setGuest(false)}
+                />
+              )}
+              {tab === "upcoming" && (
+                <UpcomingTab requests={upcoming} error={upcomingError} mine={authed ? mine : null} />
+              )}
+
+              <div className="st-footcredit" style={styles.footCredit}>
+                <span>ON AIR · USHS</span>
+                <span>BUILT BY LAYOUT</span>
+              </div>
+            </div>
+          </main>
+
+          <nav className="st-barnav">
+            {navItems.map((n) => (
+              <button
+                key={n.key}
+                onClick={n.go}
+                style={{ ...styles.barNavButton, color: n.active ? "var(--st-ink)" : "var(--st-mute)" }}
+              >
+                <span
+                  style={{
+                    ...styles.barNavMark,
+                    background: n.active ? "var(--st-green)" : "transparent",
+                  }}
+                />
+                <span style={{ fontSize: 12.5, fontWeight: n.active ? 600 : 400 }}>{n.label}</span>
+              </button>
+            ))}
+          </nav>
         </div>
-      ) : (
-        <LoginPanel config={authConfig} onLoggedIn={refreshSession} />
-      )}
+      </div>
 
-      <nav style={styles.tabs}>
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
+      {toast && (
+        <div className="st-toastwrap">
+          <div
             style={{
-              ...styles.tabButton,
-              ...(tab === t.key ? styles.tabButtonActive : {}),
+              ...styles.toast,
+              background: toast.tone === "bad" ? "var(--st-red-deep)" : "var(--st-ink)",
             }}
+            role="status"
           >
-            {t.label}
-          </button>
-        ))}
-      </nav>
-
-      <main style={styles.main}>
-        {tab === "search" && <SearchAndApply authed={authed} isMobile={isMobile} />}
-        {tab === "mine" && <MyRequests authed={authed} isMobile={isMobile} />}
-        {tab === "upcoming" && <UpcomingList isMobile={isMobile} />}
-      </main>
+            {toast.text}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// 공지
+// ---------------------------------------------------------------------------
+
 // 확인을 누르기 전에는 뒤쪽 화면을 가립니다. 신청 전에 반드시 한 번 읽게 하려는 공지라
 // 바깥을 눌러서 닫는 동작은 일부러 넣지 않았습니다.
-function NoticeModal({ onConfirm, isMobile }) {
+function NoticeModal({ onConfirm }) {
   return (
     <div style={styles.noticeOverlay} role="dialog" aria-modal="true" aria-label="공지">
-      <div style={{ ...styles.noticeCard, padding: isMobile ? "24px 20px" : "28px 26px" }}>
+      <div style={styles.noticeCard}>
         <div style={styles.noticeBadge}>공지</div>
         <p style={styles.noticeBody}>{NOTICE_BODY}</p>
         <p style={styles.noticeSign}>{NOTICE_SIGN}</p>
@@ -166,29 +455,17 @@ function NoticeModal({ onConfirm, isMobile }) {
   );
 }
 
-function Header() {
-  return (
-    <header style={styles.header}>
-      <div style={styles.onAirBadge}>
-        <span style={styles.onAirDot} />
-        ON AIR
-      </div>
-      <h1 style={styles.title}>아침 기상곡 신청</h1>
-      <p style={styles.subtitle}>꿀팁: 국힙은 가수명 + 노래 제목 으로 검색하면 더 잘됨</p>
-      <p style={styles.subtitle}>반드시 본인 이메일 앞자리를 사용하세요! (결과가 메일로 갑니다)</p>
-    </header>
-  );
-}
+// ---------------------------------------------------------------------------
+// 로그인
+// ---------------------------------------------------------------------------
 
-// 로그인 화면.
-//
 // 두 가지 모드가 있고, 서버가 어느 쪽인지 알려줍니다(/api/auth/config).
 //   "claim" — 메일 앞자리만 입력하면 바로 시작. 본인 확인은 하지 않습니다.
 //   "email" — 학교 메일로 받은 6자리 코드까지 맞아야 로그인. (MAIL_FROM 설정 시 자동 전환)
 //
 // 어느 모드든 **학번은 서버가 서명한 쿠키에만 담깁니다.** 조회 API가 학번을
 // 파라미터로 받지 않기 때문에, 주소창 숫자를 바꿔 남의 신청 내역을 긁는 건 불가능합니다.
-function LoginPanel({ config, onLoggedIn }) {
+function LoginScreen({ config, onLoggedIn, onBrowse }) {
   const [studentId, setStudentId] = useState("");
   const [code, setCode] = useState("");
   const [stage, setStage] = useState("id"); // "id" | "code"
@@ -219,7 +496,7 @@ function LoginPanel({ config, onLoggedIn }) {
   async function claimId() {
     const id = normalized();
     if (!STUDENT_ID_PATTERN.test(id)) {
-      setError("영문/숫자 2~30자로 입력해 주세요. (@ 앞부분만, 예: 23105)");
+      setError("학교 메일 앞부분을 입력해 주세요. (영문/숫자 2~30자, 예: 23105)");
       return;
     }
     setBusy(true);
@@ -237,7 +514,7 @@ function LoginPanel({ config, onLoggedIn }) {
   async function requestCode() {
     const id = normalized();
     if (!STUDENT_ID_PATTERN.test(id)) {
-      setError("영문/숫자 2~30자로 입력해 주세요. (@ 앞부분만, 예: 23105)");
+      setError("학교 메일 앞부분을 입력해 주세요. (영문/숫자 2~30자, 예: 23105)");
       return;
     }
     setBusy(true);
@@ -270,67 +547,255 @@ function LoginPanel({ config, onLoggedIn }) {
   const onIdEnter = mode === "email" ? requestCode : claimId;
 
   return (
-    <div style={{ marginBottom: 20 }}>
-      {stage === "id" && (
-        <div style={{ ...styles.identityEditRow, marginBottom: error || notice ? 8 : 0 }}>
-          <div style={styles.identityInputWrap}>
-            <input
-              value={studentId}
-              onChange={(e) => setStudentId(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !busy && onIdEnter()}
-              maxLength={MAX_STUDENT_ID_LENGTH}
-              placeholder="예: 23105"
-              style={styles.identityInput}
-            />
-            <span style={styles.identitySuffix}>@{domain}</span>
-          </div>
-          <button style={styles.primaryButtonSmall} disabled={busy} onClick={onIdEnter}>
-            {busy ? "확인 중…" : mode === "email" ? "코드 받기" : "확인"}
-          </button>
+    <div style={styles.loginPage}>
+      <div style={styles.loginCard}>
+        <div style={styles.loginLogo}>
+          <span className="st-dot" style={{ width: 9, height: 9 }} />
+          <span style={styles.loginLogoWord}>on air</span>
         </div>
-      )}
 
-      {stage === "code" && (
-        <div style={{ ...styles.identityEditRow, marginBottom: error || notice ? 8 : 0 }}>
-          <input
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ""))}
-            onKeyDown={(e) => e.key === "Enter" && !busy && submitCode()}
-            maxLength={6}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            placeholder="메일로 받은 6자리"
-            style={{ ...styles.identityInput, letterSpacing: "0.3em", textAlign: "center" }}
-          />
-          <button style={styles.primaryButtonSmall} disabled={busy || code.length !== 6} onClick={submitCode}>
-            {busy ? "확인 중…" : "로그인"}
-          </button>
-          <button
-            style={styles.linkButton}
-            onClick={() => {
-              setStage("id");
-              setCode("");
-              setNotice(null);
-            }}
-          >
-            다시
-          </button>
-        </div>
-      )}
+        <h1 style={styles.loginTitle}>
+          여러분의 아침을 담당하는
+          <br />
+          기상곡을 신청하세요!
+        </h1>
 
-      {notice && <p style={{ ...styles.hint, color: "var(--dawn)" }}>{notice}</p>}
-      {error && <p style={styles.identityError}>{error}</p>}
+        {stage === "id" ? (
+          <>
+            <label htmlFor="st-sid" style={styles.fieldLabel}>
+              학번
+            </label>
+            <div style={styles.sidField}>
+              <input
+                id="st-sid"
+                value={studentId}
+                onChange={(e) => setStudentId(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !busy && onIdEnter()}
+                maxLength={MAX_STUDENT_ID_LENGTH}
+                autoComplete="username"
+                placeholder="23105"
+                style={styles.sidInput}
+              />
+              <span style={styles.sidSuffix}>@{domain}</span>
+            </div>
+            <div style={styles.fieldMessage}>{error || ""}</div>
+            <button style={styles.primaryButton} disabled={busy} onClick={onIdEnter}>
+              {busy ? "확인 중…" : mode === "email" ? "코드 받기" : "로그인"}
+            </button>
+          </>
+        ) : (
+          <>
+            <label htmlFor="st-code" style={styles.fieldLabel}>
+              메일로 받은 6자리
+            </label>
+            <div style={styles.sidField}>
+              <input
+                id="st-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ""))}
+                onKeyDown={(e) => e.key === "Enter" && !busy && code.length === 6 && submitCode()}
+                maxLength={6}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="000000"
+                style={{ ...styles.sidInput, letterSpacing: "0.34em", textAlign: "center" }}
+              />
+            </div>
+            <div style={styles.fieldMessage}>{error || ""}</div>
+            <button
+              style={styles.primaryButton}
+              disabled={busy || code.length !== 6}
+              onClick={submitCode}
+            >
+              {busy ? "확인 중…" : "로그인"}
+            </button>
+            <button
+              style={styles.quietLink}
+              onClick={() => {
+                setStage("id");
+                setCode("");
+                setNotice(null);
+                setError(null);
+              }}
+            >
+              학번 다시 입력
+            </button>
+          </>
+        )}
+
+        {notice && <p style={styles.loginNotice}>{notice}</p>}
+
+        <p style={styles.loginHint}>
+          검토 결과가 학교 메일로 가니 반드시 <b>본인 메일 앞자리</b>를 입력해 주세요.
+        </p>
+
+        <button style={styles.quietLink} onClick={onBrowse}>
+          로그인 없이 방송 예정곡 보기
+        </button>
+      </div>
+
+      <div style={styles.builtBy}>BUILT BY LAYOUT</div>
     </div>
   );
 }
 
-function SearchAndApply({ authed, isMobile }) {
+// ---------------------------------------------------------------------------
+// 셸 조각
+// ---------------------------------------------------------------------------
+
+function Rail({ navItems, quota, authed, studentId, domain, onLogout, onLogin }) {
+  return (
+    <aside className="st-rail">
+      <div style={styles.railLogo}>
+        <span className="st-dot" style={{ width: 8, height: 8 }} />
+        <span style={styles.railLogoWord}>on air</span>
+      </div>
+
+      <nav style={styles.railNav}>
+        {navItems.map((n) => (
+          <button
+            key={n.key}
+            onClick={n.go}
+            style={{
+              ...styles.railNavButton,
+              background: n.active ? "var(--st-bg)" : "transparent",
+              color: n.active ? "var(--st-ink)" : "var(--st-mute)",
+              fontWeight: n.active ? 600 : 400,
+            }}
+          >
+            <span>{n.label}</span>
+            <span
+              style={{
+                ...styles.railNavCount,
+                color: n.active ? "var(--st-dim-2)" : "var(--st-faint-2)",
+              }}
+            >
+              {n.count}
+            </span>
+          </button>
+        ))}
+      </nav>
+
+      <div style={styles.railFoot}>
+        {authed && quota && (
+          <div style={styles.railQuotaCard}>
+            <div style={styles.microLabel}>이번 주 남은 신청</div>
+            <div style={styles.railQuotaRow}>
+              <span
+                style={{
+                  ...styles.railQuotaValue,
+                  color: quota.remaining === 0 ? "var(--st-red)" : "var(--st-ink)",
+                }}
+              >
+                {quota.remaining}
+              </span>
+              <span style={styles.railQuotaUnit}>/ {quota.limit}곡</span>
+            </div>
+            <QuotaPips quota={quota} height={4} radius={2} />
+          </div>
+        )}
+
+        <div style={styles.railAccount}>
+          {authed ? (
+            <>
+              <span style={styles.railAccountId}>
+                {studentId}@{domain}
+              </span>
+              <button style={styles.railAccountButton} onClick={onLogout}>
+                나가기
+              </button>
+            </>
+          ) : (
+            <button style={styles.railAccountButton} onClick={onLogin}>
+              로그인하고 신청하기 →
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+// 남은 신청 수를 점으로. 숫자만 있으면 "3곡 중 몇 곡"인지 한눈에 안 들어옵니다.
+function QuotaPips({ quota, height = 6, radius = 3 }) {
+  if (!quota) return null;
+  const used = Math.max(0, quota.limit - quota.remaining);
+  return (
+    <div style={{ display: "flex", gap: 4 }}>
+      {Array.from({ length: quota.limit }, (_, i) => (
+        <span
+          key={i}
+          style={{
+            flex: 1,
+            height,
+            borderRadius: radius,
+            background: i < used ? "var(--st-line-3)" : "var(--st-green)",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function QuotaPill({ quota }) {
+  if (!quota) return null;
+  const used = Math.max(0, quota.limit - quota.remaining);
+  return (
+    <div style={styles.quotaPill}>
+      <span style={{ display: "flex", gap: 3 }}>
+        {Array.from({ length: quota.limit }, (_, i) => (
+          <span
+            key={i}
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: "50%",
+              background: i < used ? "var(--st-line-3)" : "var(--st-green)",
+            }}
+          />
+        ))}
+      </span>
+      <span style={styles.quotaPillText}>
+        {quota.remaining}/{quota.limit} 남음
+      </span>
+    </div>
+  );
+}
+
+// 앨범아트. 이미지가 없으면 곡명 첫 글자를 얹은 색 타일로 대신합니다.
+function Art({ src, title, size = "st-art" }) {
+  if (src) return <img src={src} alt="" className={size} />;
+  return (
+    <div className={size} style={{ background: tintFor(title) }} aria-hidden="true">
+      {initialOf(title)}
+    </div>
+  );
+}
+
+function SignInPrompt({ what, onNeedLogin }) {
+  return (
+    <div style={styles.emptyCard}>
+      <p style={styles.emptyTitle}>로그인이 필요합니다</p>
+      <p style={styles.emptyText}>학교 메일 앞자리로 로그인하면 {what}</p>
+      <button style={{ ...styles.outlineButton, marginTop: 14 }} onClick={onNeedLogin}>
+        로그인하기
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 곡 신청
+// ---------------------------------------------------------------------------
+
+function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) {
   const [query, setQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [applyingId, setApplyingId] = useState(null);
-  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   // 이미 신청한 곡은 버튼을 "신청됨"으로 바꿔 잠급니다.
   // 안 그러면 다시 눌렀을 때 서버가 409로 막으면서 "이미 신청한 곡입니다" 에러만 뜨는데,
   // 학생 입장에서는 방금 성공했는데 왜 에러가 나는지 알기 어렵습니다.
@@ -339,44 +804,42 @@ function SearchAndApply({ authed, isMobile }) {
   // 10개만 보여주고, 찾는 곡이 없으면 "더보기"로 넓혀가게 합니다.
   // (더보기는 이미 받아온 결과를 펼치는 것뿐이라 API를 다시 호출하지 않습니다.)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  // 오늘 남은 신청 가능 개수. 신청 버튼을 누른 뒤에야 한도를 알게 되면 답답하므로 미리 보여줍니다.
-  const [quota, setQuota] = useState(null);
   // 타이핑 중에는 여러 검색이 동시에 떠 있을 수 있고, 먼저 보낸 요청이 나중에 도착하면
   // 최신 검색 결과를 옛날 결과가 덮어씁니다. 가장 마지막 요청의 결과만 반영하려고 순번을 둡니다.
   const searchSeq = useRef(0);
   const debounceRef = useRef(null);
 
   const runSearch = useCallback(async (q, force = false) => {
-      // 2글자 미만은 자동 검색(타이핑 중)에서는 건너뛰지만,
-      // force=true(검색 버튼을 직접 눌렀을 때)는 1글자여도 그대로 검색합니다.
-      if (q.trim().length < 1 || (!force && q.trim().length < 2)) {
-        if (!q.trim()) {
-          searchSeq.current += 1; // 진행 중이던 검색 결과가 뒤늦게 들어오지 않도록 무효화
-          setResults([]);
-          setVisibleCount(PAGE_SIZE);
-          setLoading(false);
-        }
-        return;
+    // 2글자 미만은 자동 검색(타이핑 중)에서는 건너뛰지만,
+    // force=true(검색 버튼을 직접 눌렀을 때)는 1글자여도 그대로 검색합니다.
+    if (q.trim().length < 1 || (!force && q.trim().length < 2)) {
+      if (!q.trim()) {
+        searchSeq.current += 1; // 진행 중이던 검색 결과가 뒤늦게 들어오지 않도록 무효화
+        setResults([]);
+        setSubmittedQuery("");
+        setVisibleCount(PAGE_SIZE);
+        setLoading(false);
       }
-      const seq = ++searchSeq.current;
-      setLoading(true);
-      setMessage(null);
-      try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-        const data = await res.json();
-        if (seq !== searchSeq.current) return; // 이미 더 최신 검색이 시작됨
-        setResults(data.tracks || []);
-        setVisibleCount(PAGE_SIZE); // 새 검색이면 다시 처음 10개부터
-        if (data.notice) {
-          setMessage({ type: "notice", text: data.notice });
-        }
-      } catch {
-        if (seq !== searchSeq.current) return;
-        setMessage({ type: "error", text: "검색 중 문제가 발생했습니다." });
-      } finally {
-        if (seq === searchSeq.current) setLoading(false);
-      }
-    }, []);
+      return;
+    }
+    const seq = ++searchSeq.current;
+    setLoading(true);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (seq !== searchSeq.current) return; // 이미 더 최신 검색이 시작됨
+      setResults(data.tracks || []);
+      setSubmittedQuery(q.trim());
+      setVisibleCount(PAGE_SIZE); // 새 검색이면 다시 처음 10개부터
+      if (data.notice) setNotice(data.notice);
+    } catch {
+      if (seq !== searchSeq.current) return;
+      setNotice("검색 중 문제가 발생했습니다. 잠시 후 다시 시도해 주세요.");
+    } finally {
+      if (seq === searchSeq.current) setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     debounceRef.current = setTimeout(() => runSearch(query), 400);
@@ -388,28 +851,6 @@ function SearchAndApply({ authed, isMobile }) {
     setAppliedIds(new Set());
   }, [authed]);
 
-  // 남은 신청 가능 개수 조회 (실패해도 화면을 막지 않고 표시만 생략합니다)
-  useEffect(() => {
-    if (!authed) {
-      setQuota(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        // 학번을 붙이지 않습니다. 서버가 쿠키에서 알아냅니다.
-        const res = await fetch("/api/requests?scope=quota", { credentials: "same-origin" });
-        const data = await res.json();
-        if (!cancelled && res.ok) setQuota(data.quota);
-      } catch {
-        /* 표시용 부가 정보라 조용히 넘어갑니다 */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [authed]);
-
   // 검색 버튼/엔터로 바로 검색할 때는 대기 중이던 자동 검색 타이머를 먼저 취소합니다.
   // 안 그러면 400ms 뒤에 똑같은 검색이 한 번 더 나가서 API 호출을 두 배로 씁니다.
   function searchNow() {
@@ -417,13 +858,24 @@ function SearchAndApply({ authed, isMobile }) {
     runSearch(query, true);
   }
 
+  function clearQuery() {
+    clearTimeout(debounceRef.current);
+    searchSeq.current += 1;
+    setQuery("");
+    setSubmittedQuery("");
+    setResults([]);
+    setNotice(null);
+    setVisibleCount(PAGE_SIZE);
+    setLoading(false);
+  }
+
   async function submitRequest(payload, applyKey) {
     if (!authed) {
-      setMessage({ type: "error", text: "먼저 이메일 앞자리를 입력해 주세요." });
+      flash("먼저 로그인해 주세요.", "bad");
+      onNeedLogin();
       return false;
     }
     setApplyingId(applyKey);
-    setMessage(null);
     try {
       const res = await fetch("/api/requests", {
         method: "POST",
@@ -434,21 +886,20 @@ function SearchAndApply({ authed, isMobile }) {
       });
       const data = await res.json();
       if (res.status === 401) {
-        setMessage({ type: "error", text: "로그인이 만료되었습니다. 다시 로그인해 주세요." });
+        flash("로그인이 만료되었습니다. 다시 로그인해 주세요.", "bad");
+        onNeedLogin();
         return false;
       }
-      if (data.quota) setQuota(data.quota); // 한도 초과 응답에도 최신 값이 들어옵니다
+      if (data.quota) onQuota(data.quota); // 한도 초과 응답에도 최신 값이 들어옵니다
       if (!res.ok) {
-        setMessage({ type: "error", text: data.error || "신청에 실패했습니다." });
+        flash(data.error || "신청에 실패했습니다.", "bad");
         return false;
       }
-      setMessage({
-        type: "success",
-        text: `"${payload.title}" 신청이 접수되었습니다. 검토 결과는 학교 메일로 보내드립니다.`,
-      });
+      flash(`‘${payload.title}’ 신청 완료 · 결과는 학교 메일로 갑니다`);
+      onRequested();
       return true;
     } catch {
-      setMessage({ type: "error", text: "신청 중 문제가 발생했습니다." });
+      flash("신청 중 문제가 발생했습니다.", "bad");
       return false;
     } finally {
       setApplyingId(null);
@@ -471,335 +922,1219 @@ function SearchAndApply({ authed, isMobile }) {
       },
       track.itunesTrackId
     );
-    if (ok) {
-      setAppliedIds((prev) => new Set(prev).add(track.itunesTrackId));
-    }
+    if (ok) setAppliedIds((prev) => new Set(prev).add(track.itunesTrackId));
   }
+
+  const outOfQuota = quota ? quota.remaining <= 0 : false;
+  const searched = submittedQuery.length > 0;
+  const visible = results.slice(0, visibleCount);
 
   return (
     <section>
       <div style={styles.searchRow}>
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && searchNow()}
-          maxLength={MAX_QUERY_LENGTH}
-          placeholder="곡 제목이나 아티스트를 검색해 보세요 (한 글자는 검색 버튼 사용)"
-          style={{ ...styles.searchInput, marginBottom: 0 }}
-        />
+        <div style={styles.searchField}>
+          <span style={styles.searchSlash}>/</span>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && searchNow()}
+            maxLength={MAX_QUERY_LENGTH}
+            placeholder="곡 제목이나 아티스트를 검색하세요"
+            aria-label="곡 검색"
+            style={styles.searchInput}
+          />
+          {query.length > 0 && (
+            <button style={styles.searchClear} onClick={clearQuery} aria-label="검색어 지우기">
+              ✕
+            </button>
+          )}
+        </div>
         <button style={styles.searchButton} onClick={searchNow} disabled={!query.trim()}>
           검색
         </button>
       </div>
 
-      {quota && (
-        <div style={styles.quotaBar}>
-          {quota.remaining > 0 ? (
-            <>
-              이번 주 <b style={{ color: "var(--dawn)" }}>{quota.remaining}곡</b> 더 신청할 수 있어요
-              <span style={styles.quotaDim}> · 일주일 {quota.limit}곡까지</span>
-            </>
-          ) : (
-            <span style={{ color: "var(--signal)" }}>
-              이번 주 신청 가능한 {quota.limit}곡을 모두 사용했습니다. 다음 주 월요일에 다시 신청해
-              주세요.
-            </span>
-          )}
-        </div>
-      )}
+      <div style={styles.resultBar}>
+        <span style={styles.microLabel}>
+          {loading
+            ? "검색 중…"
+            : searched
+            ? `검색 결과 ${results.length}곡`
+            : "곡 제목이나 가수를 검색해 보세요"}
+        </span>
+        {outOfQuota && <span style={styles.outNote}>이번 주 신청을 모두 사용했습니다</span>}
+      </div>
 
-      {message && (
-        <div
-          style={{
-            ...styles.messageBox,
-            // border 축약형과 borderColor를 섞으면 메시지 종류가 바뀔 때
-            // React가 borderColor만 지워 색이 잘못 남습니다.
-            border: `1px solid ${
-              message.type === "error"
-                ? "var(--signal)"
-                : message.type === "notice"
-                ? "var(--dawn)"
-                : "var(--ok)"
-            }`,
-            color:
-              message.type === "error"
-                ? "var(--signal)"
-                : message.type === "notice"
-                ? "var(--dawn)"
-                : "var(--ok)",
+      {notice && <div style={styles.noticeLine}>{notice}</div>}
+
+      {manualOpen && (
+        <ManualForm
+          busy={applyingId === "manual"}
+          onClose={() => setManualOpen(false)}
+          onSubmit={async (title, artist) => {
+            const ok = await submitRequest({ title, artist, isManual: true, explicit: false }, "manual");
+            if (ok) setManualOpen(false);
+            return ok;
           }}
-        >
-          {message.text}
-        </div>
+        />
       )}
 
-      {loading && <p style={styles.hint}>검색 중…</p>}
+      {visible.length > 0 && (
+        <div className="st-results">
+          {visible.map((track) => {
+            const applying = applyingId === track.itunesTrackId;
+            const applied = appliedIds.has(track.itunesTrackId);
+            const off = applied || outOfQuota || applying;
+            return (
+              <div
+                key={track.itunesTrackId}
+                className="st-result-card st-card-hover"
+                style={styles.resultCard}
+              >
+                <Art src={track.albumImageUrl} title={track.title} size="st-art" />
 
-      <ul style={styles.resultList}>
-        {results.slice(0, visibleCount).map((track) => (
-          <li
-            key={track.itunesTrackId}
-            className="onair-card"
-            style={{ ...styles.resultItem, flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center" }}
-          >
-            <div style={{ display: "flex", gap: 12, alignItems: "flex-start", width: "100%", minWidth: 0 }}>
-              {track.albumImageUrl ? (
-                <img src={track.albumImageUrl} alt="" style={styles.albumArt} />
-              ) : (
-                <div style={{ ...styles.albumArt, background: "var(--ink-line)" }} />
-              )}
-              <div style={{ ...styles.resultInfo, minWidth: 0 }}>
-                <div style={styles.resultTitleRow}>
-                  <span style={styles.resultTitle}>{track.title}</span>
-                  {track.explicit && <span style={styles.explicitBadge}>19</span>}
+                <div style={styles.resultBody}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                    <span style={styles.resultTitleRow}>
+                      <span style={styles.resultTitle}>{track.title}</span>
+                      {track.explicit && <span style={styles.explicitBadge}>19</span>}
+                    </span>
+                    <span style={styles.resultArtist}>{track.artist}</span>
+                  </div>
+
+                  {track.explicit ? (
+                    <span style={styles.previewNote}>19금 표시 곡 · 미리듣기 없음</span>
+                  ) : track.previewUrl ? (
+                    <AudioPreview src={track.previewUrl} variant="light" />
+                  ) : (
+                    <span style={styles.previewNote}>미리듣기 없음</span>
+                  )}
                 </div>
-                <div style={styles.resultArtist}>{track.artist}</div>
-                {track.explicit ? (
-                  <p style={styles.explicitNotice}>19금 콘텐츠로 표시되어 미리듣기를 제공하지 않습니다.</p>
-                ) : (
-                  track.previewUrl && (
-                    <div style={styles.previewWrap}>
-                      <AudioPreview src={track.previewUrl} compact />
-                    </div>
-                  )
-                )}
-              </div>
-            </div>
-            {(() => {
-              const applying = applyingId === track.itunesTrackId;
-              const applied = appliedIds.has(track.itunesTrackId);
-              const outOfQuota = quota ? quota.remaining <= 0 : false;
-              return (
+
                 <button
+                  onClick={() => applySong(track)}
+                  disabled={off}
                   style={{
                     ...styles.applyButton,
-                    ...(applied ? styles.appliedButton : {}),
-                    width: isMobile ? "100%" : "auto",
-                    marginTop: isMobile ? 10 : 0,
+                    background: off ? "#f2f4f7" : "var(--st-green)",
+                    color: off ? "var(--st-faint)" : "#fff",
+                    border: off ? "1px solid var(--st-rule)" : "0",
+                    cursor: off ? "default" : "pointer",
                   }}
-                  disabled={applying || applied || outOfQuota}
-                  onClick={() => applySong(track)}
                 >
-                  {applied
-                    ? "신청됨"
-                    : applying
-                    ? "신청 중…"
-                    : outOfQuota
-                    ? "오늘 마감"
-                    : "신청하기"}
+                  {applied ? "신청됨" : applying ? "신청 중…" : outOfQuota ? "마감" : "신청"}
                 </button>
-              );
-            })()}
-          </li>
-        ))}
-      </ul>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* 찾는 곡이 위쪽에 없을 때 더 펼쳐볼 수 있게. 이미 받아온 결과라 재검색은 없습니다. */}
       {results.length > visibleCount && (
-        <button
-          style={styles.moreButton}
-          onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
-        >
+        <button style={styles.moreButton} onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}>
           더보기 <span style={styles.moreCount}>({results.length - visibleCount}곡 더 있음)</span>
         </button>
       )}
 
       {/* 안내 문구(레이트리밋/장애)가 이미 떠 있으면 "결과 없음"까지 겹쳐 보여주지 않습니다. */}
-      {!loading && query.trim() && results.length === 0 && message?.type !== "notice" && (
-        <p style={styles.hint}>검색 결과가 없습니다. 다른 검색어를 입력해 보세요.</p>
+      {!loading && searched && results.length === 0 && !notice && (
+        <div style={styles.emptyCard}>
+          <p style={styles.emptyTitle}>‘{submittedQuery}’ 검색 결과가 없습니다</p>
+          <p style={styles.emptyText}>가수 이름으로 다시 찾거나, 아래에서 직접 등록해 주세요.</p>
+        </div>
       )}
 
-      <div style={styles.manualToggleWrap}>
-        {!showManualForm ? (
-          <button style={styles.manualToggleButton} onClick={() => setShowManualForm(true)}>
-            찾는 곡이 없나요? 곡명으로 직접 신청하기
+      {!loading && !searched && (
+        <div style={styles.emptyCard}>
+          <p style={styles.emptyTitle}>어떤 곡으로 아침을 열까요?</p>
+          <p style={styles.emptyText}>
+            국내 힙합은 <b>가수명 + 곡 제목</b>으로 검색하면 더 잘 찾아집니다.
+          </p>
+        </div>
+      )}
+
+      {/* 직접 등록 진입점. 시안 1a 확정안대로 검색 상단이 아니라 결과 맨 아래에 둡니다. */}
+      {!manualOpen && (
+        <div style={styles.manualCta}>
+          <div style={{ minWidth: 0 }}>
+            <div style={styles.manualCtaTitle}>찾는 곡이 없나요?</div>
+            <div style={styles.manualCtaText}>
+              곡 제목과 가수만 남기면 방송부가 직접 확인합니다.
+            </div>
+          </div>
+          <button style={styles.outlineButton} onClick={() => setManualOpen(true)}>
+            직접 등록해 신청
           </button>
-        ) : (
-          <ManualRequestForm
-            onSubmit={async (title, artist) => {
-              const ok = await submitRequest(
-                { title, artist, isManual: true, explicit: false },
-                "manual"
-              );
-              if (ok) setShowManualForm(false);
-              return ok;
-            }}
-            applying={applyingId === "manual"}
-            onCancel={() => setShowManualForm(false)}
-          />
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }
 
-function ManualRequestForm({ onSubmit, applying, onCancel }) {
+function ManualForm({ onSubmit, onClose, busy }) {
   const [title, setTitle] = useState("");
   const [artist, setArtist] = useState("");
+  const [error, setError] = useState("");
+
+  function submit() {
+    if (!title.trim() || !artist.trim()) {
+      setError("곡 제목과 가수는 반드시 입력해 주세요.");
+      return;
+    }
+    setError("");
+    onSubmit(title.trim(), artist.trim());
+  }
 
   return (
     <div style={styles.manualCard}>
-      <p style={styles.manualCardHint}>
-        검색되지 않는 곡은 제목과 아티스트를 직접 입력해 신청할 수 있습니다.
-        방송부 검토를 거친 뒤 승인되면 방송 예정곡에 반영됩니다.
+      <div style={styles.manualHead}>
+        <h3 style={styles.manualTitle}>검색에 없는 곡 직접 등록</h3>
+        <button style={styles.manualClose} onClick={onClose} aria-label="닫기">
+          ✕
+        </button>
+      </div>
+      <p style={styles.manualLead}>
+        국내 힙합이나 최신 곡은 검색에 안 잡히는 경우가 있습니다. 방송부가 직접 확인한 뒤 처리합니다.
       </p>
-      <input
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        maxLength={MAX_SONG_TEXT_LENGTH}
-        placeholder="곡 제목"
-        style={styles.searchInput}
-      />
-      <input
-        value={artist}
-        onChange={(e) => setArtist(e.target.value)}
-        maxLength={MAX_SONG_TEXT_LENGTH}
-        placeholder="아티스트"
-        style={{ ...styles.searchInput, marginTop: 8 }}
-      />
-      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <button
-          style={styles.applyButton}
-          disabled={applying || !title.trim() || !artist.trim()}
-          onClick={() => onSubmit(title, artist)}
-        >
-          {applying ? "신청 중…" : "이 곡으로 신청하기"}
+
+      <div className="st-manual-grid" style={{ marginBottom: 16 }}>
+        <label style={styles.manualLabel}>
+          <span style={styles.microLabel}>곡 제목</span>
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={MAX_SONG_TEXT_LENGTH}
+            placeholder="예: 곡예사"
+            style={styles.manualInput}
+          />
+        </label>
+        <label style={styles.manualLabel}>
+          <span style={styles.microLabel}>가수</span>
+          <input
+            value={artist}
+            onChange={(e) => setArtist(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !busy && submit()}
+            maxLength={MAX_SONG_TEXT_LENGTH}
+            placeholder="예: 아티스트명"
+            style={styles.manualInput}
+          />
+        </label>
+      </div>
+
+      <div style={styles.manualFoot}>
+        <button style={styles.primaryButtonInline} disabled={busy} onClick={submit}>
+          {busy ? "신청 중…" : "이 곡으로 신청"}
         </button>
-        <button style={styles.manualCancelButton} onClick={onCancel}>
-          취소
-        </button>
+        <span style={{ ...styles.manualCtaText, color: error ? "var(--st-red)" : "var(--st-mute)" }}>
+          {error || "방송부 검토 후 결과가 ‘내 신청 현황’에 표시됩니다."}
+        </span>
       </div>
     </div>
   );
 }
 
-function MyRequests({ authed, isMobile }) {
-  const [requests, setRequests] = useState(null);
-  const [error, setError] = useState(null);
+// ---------------------------------------------------------------------------
+// 내 신청 현황
+// ---------------------------------------------------------------------------
 
-  useEffect(() => {
-    if (!authed) return;
-    let cancelled = false;
-    setError(null);
-    setRequests(null);
-
-    (async () => {
-      try {
-        // 학번을 쿼리로 넘기지 않습니다. 예전에는 넘겼고, 그래서 아무나
-        // 남의 학번을 넣어 신청 내역을 볼 수 있었습니다.
-        const res = await fetch("/api/requests?scope=mine", { credentials: "same-origin" });
-        const data = await res.json();
-        if (cancelled) return;
-        if (!res.ok) throw new Error(data.error || "조회 실패");
-        setRequests(data.requests || []);
-      } catch {
-        // 여기서 안 잡으면 화면이 "불러오는 중…"에서 영영 멈춥니다.
-        if (!cancelled) setError("신청 현황을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authed]);
-
+function MineTab({ authed, quota, requests, error, onNeedLogin }) {
   if (!authed) {
-    return <p style={styles.hint}>학교 계정으로 로그인하면 신청 현황을 볼 수 있어요.</p>;
+    return <SignInPrompt what="내가 신청한 곡과 검토 결과를 볼 수 있어요." onNeedLogin={onNeedLogin} />;
   }
   if (error) {
-    return <p style={{ ...styles.hint, color: "var(--signal)" }}>{error}</p>;
-  }
-  if (requests === null) {
-    return <p style={styles.hint}>불러오는 중…</p>;
-  }
-  if (requests.length === 0) {
-    return <p style={styles.hint}>아직 신청한 곡이 없습니다.</p>;
+    return <div style={{ ...styles.emptyCard, borderColor: "var(--st-red)" }}>{error}</div>;
   }
 
+  const week = kstWeekDays();
+
   return (
-    <ul style={styles.resultList}>
-      {requests.map((r) => (
-        <li key={r.id} className="onair-card" style={styles.resultItem}>
-          {r.album_image_url ? (
-            <img src={r.album_image_url} alt="" style={styles.albumArt} />
-          ) : (
-            <div style={{ ...styles.albumArt, background: "var(--ink-line)" }} />
-          )}
-          <div style={styles.resultInfo}>
-            <div style={styles.resultTitle}>{r.title}</div>
-            <div style={styles.resultArtist}>{r.artist}</div>
-            {r.scheduled_date && (
-              <div style={styles.scheduleTag}>{r.scheduled_date} 방송 예정</div>
-            )}
-            {r.status === "rejected" && r.reject_reason && (
-              <div style={styles.rejectTag}>사유: {r.reject_reason}</div>
-            )}
+    <>
+      {quota && (
+        <div style={styles.quotaCard}>
+          <div>
+            <div style={styles.microLabel}>
+              이번 주 남은 신청 · {monthDay(week.first)} – {monthDay(week.last)}
+            </div>
+            <div style={styles.quotaValueRow}>
+              <span
+                style={{
+                  ...styles.quotaValue,
+                  color: quota.remaining === 0 ? "var(--st-red)" : "var(--st-ink)",
+                }}
+              >
+                {quota.remaining}
+              </span>
+              <span style={styles.quotaUnit}>/ {quota.limit}곡</span>
+            </div>
           </div>
-          <span style={{ ...styles.statusBadge, color: statusLabel(r.status).color }}>
-            {statusLabel(r.status).text}
-          </span>
-        </li>
-      ))}
-    </ul>
+          <div style={styles.quotaPipsWrap}>
+            <div style={{ marginBottom: 8 }}>
+              <QuotaPips quota={quota} />
+            </div>
+            <div style={styles.quotaNote}>
+              {quota.remaining === 0 ? "다음 주 월요일 0시에 다시 열립니다" : "월요일 0시에 초기화"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {requests === null ? (
+        <p style={styles.hint}>불러오는 중…</p>
+      ) : requests.length === 0 ? (
+        <div style={styles.emptyCard}>
+          <p style={styles.emptyTitle}>아직 신청한 곡이 없습니다</p>
+          <p style={styles.emptyText}>‘곡 신청’에서 마음에 드는 곡을 골라 보세요.</p>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {requests.map((r) => {
+            const chip = statusChip(r.status);
+            return (
+              <div key={r.id} className="st-card-hover" style={styles.mineCard}>
+                <Art src={r.album_image_url} title={r.title} size="st-art-md" />
+                <div style={styles.mineBody}>
+                  <div style={styles.mineTopRow}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={styles.mineTitle}>{r.title}</div>
+                      <div style={styles.mineArtist}>{r.artist}</div>
+                    </div>
+                    <span style={{ ...styles.chip, background: chip.bg, color: chip.fg }}>
+                      {chip.label}
+                    </span>
+                  </div>
+                  <div style={styles.mineMeta}>{metaFor(r)}</div>
+                  {r.status === "rejected" && r.reject_reason && (
+                    <div style={styles.rejectReason}>{r.reject_reason}</div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
   );
 }
 
-function UpcomingList({ isMobile }) {
-  const [requests, setRequests] = useState(null);
-  const [error, setError] = useState(null);
+// ---------------------------------------------------------------------------
+// 방송 예정곡
+// ---------------------------------------------------------------------------
 
-  useEffect(() => {
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const res = await fetch(`/api/requests?scope=upcoming`);
-        const data = await res.json();
-        if (cancelled) return;
-        if (!res.ok) throw new Error(data.error || "조회 실패");
-        setRequests(data.requests || []);
-      } catch {
-        if (!cancelled) setError("방송 예정곡을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (error) return <p style={{ ...styles.hint, color: "var(--signal)" }}>{error}</p>;
+function UpcomingTab({ requests, error, mine }) {
+  if (error) {
+    return <div style={{ ...styles.emptyCard, borderColor: "var(--st-red)" }}>{error}</div>;
+  }
   if (requests === null) return <p style={styles.hint}>불러오는 중…</p>;
-  if (requests.length === 0) return <p style={styles.hint}>예정된 기상곡이 아직 없습니다.</p>;
+  if (requests.length === 0) {
+    return (
+      <div style={styles.emptyCard}>
+        <p style={styles.emptyTitle}>예정된 기상곡이 아직 없습니다</p>
+        <p style={styles.emptyText}>방송부가 곡을 배정하면 여기에 날짜별로 올라옵니다.</p>
+      </div>
+    );
+  }
+
+  // 내가 신청한 곡 표시("MY PICK"). 예정곡 API는 개인 식별 정보를 담지 않으므로
+  // 곡 키(제목+아티스트 정규화)로 내 신청 목록과 맞춰봅니다 — 방송부 화면과 같은 기준입니다.
+  const myKeys = new Set((mine || []).map((r) => songKey(r.title, r.artist)));
+  const todayKey = kstDateKey();
+
+  // 날짜별로 묶습니다. 아직 날짜가 안 잡힌 승인곡(approved)은 맨 뒤에 따로 모읍니다.
+  const byDate = new Map();
+  const undated = [];
+  for (const r of requests) {
+    if (!r.scheduledDate) {
+      undated.push(r);
+      continue;
+    }
+    if (!byDate.has(r.scheduledDate)) byDate.set(r.scheduledDate, []);
+    byDate.get(r.scheduledDate).push(r);
+  }
+  const days = [...byDate.keys()].sort();
+
+  const Song = ({ s }) => (
+    <div className="st-card-hover" style={styles.scheduleCard}>
+      <Art src={s.albumImageUrl} title={s.title} size="st-art-sm" />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={styles.scheduleTitle}>{s.title}</div>
+        <div style={styles.scheduleArtist}>{s.artist}</div>
+      </div>
+      {myKeys.has(songKey(s.title, s.artist)) && <span style={styles.myPick}>MY PICK</span>}
+    </div>
+  );
 
   return (
-    <ul style={styles.resultList}>
-      {requests.map((r) => (
-        <li key={r.id} className="onair-card" style={styles.resultItem}>
-          {r.albumImageUrl ? (
-            <img src={r.albumImageUrl} alt="" style={styles.albumArt} />
-          ) : (
-            <div style={{ ...styles.albumArt, background: "var(--ink-line)" }} />
-          )}
-          <div style={styles.resultInfo}>
-            <div style={styles.resultTitle}>{r.title}</div>
-            <div style={styles.resultArtist}>{r.artist}</div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+      {days.map((date) => {
+        const songs = byDate.get(date);
+        const isToday = date === todayKey;
+        return (
+          <section key={date}>
+            <div style={styles.dayHead}>
+              <span
+                style={{
+                  ...styles.dayDate,
+                  color: isToday ? "var(--st-green-deep)" : "var(--st-dim)",
+                }}
+              >
+                {dotDate(date)}
+              </span>
+              <span style={styles.dayName}>{weekdayOf(date)}요일</span>
+              {isToday && (
+                <span style={styles.onAirTag}>
+                  <span className="st-dot" style={{ width: 5, height: 5 }} />
+                  ON AIR
+                </span>
+              )}
+              <span style={styles.dayRule} />
+              <span style={styles.dayCount}>{songs.length}곡</span>
+            </div>
+            <div className="st-schedule-grid">
+              {songs.map((s) => (
+                <Song key={s.id} s={s} />
+              ))}
+            </div>
+          </section>
+        );
+      })}
+
+      {undated.length > 0 && (
+        <section>
+          <div style={styles.dayHead}>
+            <span style={{ ...styles.dayDate, color: "var(--st-dim)" }}>날짜 미정</span>
+            <span style={styles.dayName}>승인됨 · 배정 대기</span>
+            <span style={styles.dayRule} />
+            <span style={styles.dayCount}>{undated.length}곡</span>
           </div>
-          <span style={{ ...styles.statusBadge, color: statusLabel(r.status).color }}>
-            {r.scheduledDate || statusLabel(r.status).text}
-          </span>
-        </li>
-      ))}
-    </ul>
+          <div className="st-schedule-grid">
+            {undated.map((s) => (
+              <Song key={s.id} s={s} />
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// 스타일
+// ---------------------------------------------------------------------------
+//
+// 색·서체는 전부 globals.css의 .st-root 토큰을 참조합니다.
+// 여기에 원시 색상값을 직접 쓰면 테마를 손볼 때 두 군데를 고쳐야 합니다.
 
 const styles = {
+  bootWrap: {
+    flex: 1,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 9,
+  },
+  bootText: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 12,
+    letterSpacing: "0.08em",
+    color: "var(--st-mute)",
+  },
+
+  // ---------- 로그인 ----------
+  loginPage: {
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: "32px 20px",
+  },
+  loginCard: {
+    width: "100%",
+    maxWidth: 380,
+  },
+  loginLogo: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 28,
+  },
+  loginLogoWord: {
+    fontFamily: "var(--st-serif)",
+    fontStyle: "italic",
+    fontSize: 32,
+    lineHeight: 1,
+    letterSpacing: "-0.01em",
+  },
+  loginTitle: {
+    margin: "0 0 28px",
+    fontFamily: "var(--st-serif)",
+    fontWeight: 400,
+    fontSize: 29,
+    lineHeight: 1.4,
+    letterSpacing: "-0.01em",
+    wordBreak: "keep-all",
+  },
+  fieldLabel: {
+    display: "block",
+    fontFamily: "var(--st-mono)",
+    fontSize: 11,
+    letterSpacing: "0.09em",
+    color: "var(--st-dim-2)",
+    marginBottom: 8,
+  },
+  sidField: {
+    display: "flex",
+    alignItems: "center",
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line-2)",
+    borderRadius: 12,
+    padding: "0 14px 0 0",
+  },
+  sidInput: {
+    flex: 1,
+    minWidth: 0,
+    border: 0,
+    outline: "none",
+    background: "transparent",
+    padding: "15px 14px",
+    fontFamily: "var(--st-mono)",
+    fontSize: 19,
+    letterSpacing: "0.06em",
+  },
+  sidSuffix: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 14,
+    color: "var(--st-mute-2)",
+    whiteSpace: "nowrap",
+  },
+  // 에러가 나타났다 사라질 때 버튼이 위아래로 튀지 않도록 자리를 미리 잡아둡니다.
+  fieldMessage: {
+    minHeight: 20,
+    padding: "6px 2px 0",
+    fontSize: 12,
+    color: "var(--st-red)",
+    lineHeight: 1.5,
+  },
+  primaryButton: {
+    width: "100%",
+    marginTop: 6,
+    border: 0,
+    borderRadius: 12,
+    background: "var(--st-green)",
+    color: "#fff",
+    padding: 15,
+    fontSize: 15,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 48,
+  },
+  quietLink: {
+    display: "block",
+    width: "100%",
+    marginTop: 12,
+    border: 0,
+    background: "transparent",
+    color: "var(--st-mute)",
+    fontSize: 12.5,
+    cursor: "pointer",
+    padding: 6,
+  },
+  loginNotice: {
+    margin: "14px 0 0",
+    fontSize: 12.5,
+    lineHeight: 1.6,
+    color: "var(--st-green-deep)",
+  },
+  loginHint: {
+    margin: "18px 0 0",
+    fontSize: 12.5,
+    lineHeight: 1.65,
+    color: "var(--st-mute)",
+    wordBreak: "keep-all",
+  },
+  builtBy: {
+    marginTop: 44,
+    fontFamily: "var(--st-mono)",
+    fontSize: 10.5,
+    letterSpacing: "0.14em",
+    color: "var(--st-faint)",
+  },
+
+  // ---------- 셸 ----------
+  headLogo: {
+    alignItems: "center",
+    gap: 7,
+  },
+  logoWord: {
+    fontFamily: "var(--st-serif)",
+    fontStyle: "italic",
+    fontSize: 23,
+    lineHeight: 1,
+  },
+  pageTitle: {
+    margin: 0,
+    fontFamily: "var(--st-serif)",
+    fontWeight: 400,
+    fontSize: 23,
+    letterSpacing: "0.005em",
+  },
+  topNav: {
+    gap: 4,
+  },
+  topNavButton: {
+    border: 0,
+    cursor: "pointer",
+    borderRadius: 9,
+    padding: "9px 14px",
+    minHeight: 40,
+    fontSize: 14.5,
+  },
+  headRight: {
+    display: "flex",
+    alignItems: "center",
+    gap: 12,
+    flexShrink: 0,
+  },
+  headLoginButton: {
+    border: 0,
+    borderRadius: 999,
+    background: "var(--st-green)",
+    color: "#fff",
+    padding: "8px 16px",
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 36,
+  },
+  headAccount: {
+    alignItems: "center",
+    border: "1px solid var(--st-line)",
+    background: "transparent",
+    cursor: "pointer",
+    borderRadius: 999,
+    fontFamily: "var(--st-mono)",
+    fontSize: 11.5,
+    color: "var(--st-dim-2)",
+    padding: "7px 12px",
+    minHeight: 34,
+  },
+  quotaPill: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    border: "1px solid var(--st-line)",
+    borderRadius: 999,
+    padding: "6px 12px 6px 10px",
+    flexShrink: 0,
+  },
+  quotaPillText: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 11.5,
+    color: "var(--st-dim)",
+    whiteSpace: "nowrap",
+  },
+  barNavButton: {
+    flex: 1,
+    border: 0,
+    background: "transparent",
+    cursor: "pointer",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: 4,
+    padding: "8px 4px",
+    minHeight: 52,
+  },
+  barNavMark: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+  },
+  footCredit: {
+    marginTop: 36,
+    paddingTop: 16,
+    borderTop: "1px solid var(--st-line)",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    fontFamily: "var(--st-mono)",
+    fontSize: 10.5,
+    letterSpacing: "0.12em",
+    color: "var(--st-faint)",
+  },
+
+  // ---------- 레일 ----------
+  railLogo: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    padding: "0 6px 26px",
+  },
+  railLogoWord: {
+    fontFamily: "var(--st-serif)",
+    fontStyle: "italic",
+    fontSize: 26,
+    lineHeight: 1,
+  },
+  railNav: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+  },
+  railNavButton: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    textAlign: "left",
+    border: 0,
+    cursor: "pointer",
+    borderRadius: 10,
+    padding: 12,
+    minHeight: 44,
+    fontSize: 14.5,
+  },
+  railNavCount: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 11,
+  },
+  railFoot: {
+    marginTop: "auto",
+    display: "flex",
+    flexDirection: "column",
+    gap: 14,
+    paddingTop: 20,
+  },
+  railQuotaCard: {
+    border: "1px solid var(--st-line)",
+    borderRadius: 12,
+    padding: 14,
+  },
+  railQuotaRow: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: 5,
+    margin: "8px 0 10px",
+  },
+  railQuotaValue: {
+    fontFamily: "var(--st-serif)",
+    fontSize: 30,
+    lineHeight: 1,
+  },
+  railQuotaUnit: {
+    fontSize: 13,
+    color: "var(--st-mute)",
+  },
+  railAccount: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    padding: "0 4px",
+    minWidth: 0,
+  },
+  railAccountId: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 11.5,
+    color: "var(--st-dim-2)",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  railAccountButton: {
+    flexShrink: 0,
+    border: 0,
+    background: "transparent",
+    cursor: "pointer",
+    fontSize: 12,
+    color: "var(--st-mute-2)",
+    padding: 4,
+  },
+
+  // ---------- 검색 ----------
+  searchRow: {
+    display: "flex",
+    gap: 10,
+    alignItems: "stretch",
+    marginBottom: 10,
+  },
+  searchField: {
+    flex: 1,
+    minWidth: 0,
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line-2)",
+    borderRadius: 12,
+    padding: "0 14px",
+  },
+  searchSlash: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 13,
+    color: "var(--st-faint)",
+    flexShrink: 0,
+  },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    border: 0,
+    outline: "none",
+    background: "transparent",
+    padding: "14px 0",
+    fontSize: 15,
+  },
+  searchClear: {
+    border: 0,
+    background: "transparent",
+    cursor: "pointer",
+    color: "var(--st-faint)",
+    fontSize: 15,
+    padding: "4px 2px",
+    flexShrink: 0,
+  },
+  searchButton: {
+    flex: "none",
+    border: 0,
+    borderRadius: 12,
+    background: "var(--st-ink)",
+    color: "#fff",
+    padding: "0 20px",
+    fontSize: 14.5,
+    fontWeight: 500,
+    cursor: "pointer",
+    minHeight: 48,
+  },
+  resultBar: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    margin: "0 2px 16px",
+    minHeight: 20,
+    flexWrap: "wrap",
+    rowGap: 6,
+  },
+  microLabel: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 10.5,
+    letterSpacing: "0.09em",
+    color: "var(--st-mute)",
+  },
+  outNote: {
+    fontSize: 12,
+    color: "var(--st-red)",
+  },
+  noticeLine: {
+    background: "var(--st-amber-soft)",
+    color: "var(--st-amber-deep)",
+    borderRadius: 10,
+    padding: "10px 14px",
+    fontSize: 12.5,
+    lineHeight: 1.6,
+    marginBottom: 12,
+  },
+  resultCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 14,
+    display: "flex",
+    gap: 13,
+    alignItems: "center",
+    minWidth: 0,
+  },
+  resultBody: {
+    flex: 1,
+    minWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: 5,
+  },
+  resultTitleRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  },
+  resultTitle: {
+    fontSize: 15,
+    fontWeight: 600,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    minWidth: 0,
+  },
+  explicitBadge: {
+    flexShrink: 0,
+    fontFamily: "var(--st-mono)",
+    fontSize: 9.5,
+    fontWeight: 500,
+    color: "var(--st-red-deep)",
+    border: "1px solid var(--st-red-deep)",
+    borderRadius: 4,
+    padding: "0 4px",
+    lineHeight: 1.5,
+  },
+  resultArtist: {
+    fontSize: 13,
+    color: "var(--st-dim-2)",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  previewNote: {
+    fontSize: 11.5,
+    color: "var(--st-mute)",
+    minHeight: 30,
+    display: "flex",
+    alignItems: "center",
+  },
+  applyButton: {
+    flex: "none",
+    alignSelf: "stretch",
+    width: 78,
+    borderRadius: 10,
+    padding: 0,
+    fontSize: 13.5,
+    fontWeight: 500,
+    minHeight: 44,
+    whiteSpace: "nowrap",
+  },
+  moreButton: {
+    marginTop: 12,
+    width: "100%",
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 12,
+    color: "var(--st-dim)",
+    padding: "12px 0",
+    fontSize: 13.5,
+    fontWeight: 500,
+    cursor: "pointer",
+  },
+  moreCount: {
+    color: "var(--st-faint)",
+    fontSize: 12,
+  },
+
+  // ---------- 직접 등록 ----------
+  manualCta: {
+    marginTop: 10,
+    background: "var(--st-surface)",
+    border: "1px dashed var(--st-line-3)",
+    borderRadius: 14,
+    padding: 18,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 14,
+    flexWrap: "wrap",
+  },
+  manualCtaTitle: {
+    fontSize: 14.5,
+    fontWeight: 600,
+    marginBottom: 2,
+  },
+  manualCtaText: {
+    fontSize: 12.5,
+    color: "var(--st-mute)",
+    lineHeight: 1.6,
+  },
+  outlineButton: {
+    border: "1px solid var(--st-ink)",
+    background: "var(--st-surface)",
+    color: "var(--st-ink)",
+    borderRadius: 11,
+    padding: "0 18px",
+    fontSize: 14,
+    fontWeight: 500,
+    cursor: "pointer",
+    minHeight: 46,
+    flexShrink: 0,
+  },
+  manualCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line-2)",
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 16,
+  },
+  manualHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    marginBottom: 4,
+  },
+  manualTitle: {
+    margin: 0,
+    fontSize: 15.5,
+    fontWeight: 600,
+  },
+  manualClose: {
+    border: 0,
+    background: "transparent",
+    cursor: "pointer",
+    color: "var(--st-mute-2)",
+    fontSize: 15,
+    padding: 4,
+  },
+  manualLead: {
+    margin: "0 0 16px",
+    fontSize: 12.5,
+    color: "var(--st-mute)",
+    lineHeight: 1.6,
+  },
+  manualLabel: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+  },
+  manualInput: {
+    border: "1px solid var(--st-line-2)",
+    borderRadius: 10,
+    background: "var(--st-field)",
+    padding: "12px 13px",
+    outline: "none",
+    fontSize: 14.5,
+    minWidth: 0,
+  },
+  manualFoot: {
+    display: "flex",
+    alignItems: "center",
+    gap: 12,
+    flexWrap: "wrap",
+  },
+  primaryButtonInline: {
+    border: 0,
+    borderRadius: 11,
+    background: "var(--st-green)",
+    color: "#fff",
+    padding: "12px 20px",
+    fontSize: 14.5,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 46,
+  },
+
+  // ---------- 내 신청 현황 ----------
+  quotaCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 14,
+    padding: 20,
+    marginBottom: 20,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 20,
+    flexWrap: "wrap",
+  },
+  quotaValueRow: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: 7,
+    marginTop: 7,
+  },
+  quotaValue: {
+    fontFamily: "var(--st-serif)",
+    fontSize: 44,
+    lineHeight: 1,
+  },
+  quotaUnit: {
+    fontSize: 14,
+    color: "var(--st-mute)",
+  },
+  quotaPipsWrap: {
+    flex: 1,
+    minWidth: 200,
+    maxWidth: 320,
+  },
+  quotaNote: {
+    fontSize: 12.5,
+    color: "var(--st-mute)",
+  },
+  mineCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 14,
+    padding: 14,
+    display: "flex",
+    gap: 13,
+    alignItems: "flex-start",
+    minWidth: 0,
+  },
+  mineBody: {
+    flex: 1,
+    minWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+  },
+  mineTopRow: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: 10,
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    rowGap: 4,
+  },
+  mineTitle: {
+    fontSize: 15,
+    fontWeight: 600,
+    overflowWrap: "anywhere",
+  },
+  mineArtist: {
+    fontSize: 13,
+    color: "var(--st-dim-2)",
+    overflowWrap: "anywhere",
+  },
+  chip: {
+    flex: "none",
+    borderRadius: 999,
+    padding: "4px 11px",
+    fontSize: 11.5,
+    fontWeight: 500,
+    whiteSpace: "nowrap",
+  },
+  mineMeta: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 11.5,
+    color: "var(--st-mute-2)",
+  },
+  rejectReason: {
+    borderLeft: "2px solid var(--st-red)",
+    padding: "2px 0 2px 10px",
+    fontSize: 12.5,
+    color: "var(--st-dim)",
+    wordBreak: "keep-all",
+    overflowWrap: "break-word",
+    lineHeight: 1.6,
+  },
+
+  // ---------- 방송 예정곡 ----------
+  dayHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 9,
+    padding: "0 2px",
+  },
+  dayDate: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 12,
+    letterSpacing: "0.06em",
+    flexShrink: 0,
+  },
+  dayName: {
+    fontSize: 13,
+    color: "var(--st-mute)",
+    flexShrink: 0,
+  },
+  onAirTag: {
+    display: "flex",
+    alignItems: "center",
+    gap: 5,
+    borderRadius: 999,
+    background: "var(--st-green-soft)",
+    color: "var(--st-green-deep)",
+    padding: "3px 10px",
+    fontFamily: "var(--st-mono)",
+    fontSize: 10,
+    letterSpacing: "0.1em",
+    flexShrink: 0,
+  },
+  dayRule: {
+    flex: 1,
+    height: 1,
+    background: "var(--st-line)",
+    minWidth: 8,
+  },
+  dayCount: {
+    fontFamily: "var(--st-mono)",
+    fontSize: 11,
+    color: "var(--st-faint)",
+    flexShrink: 0,
+  },
+  scheduleCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 12,
+    padding: "11px 13px",
+    display: "flex",
+    gap: 12,
+    alignItems: "center",
+    minWidth: 0,
+  },
+  scheduleTitle: {
+    fontSize: 14.5,
+    fontWeight: 600,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  scheduleArtist: {
+    fontSize: 12.5,
+    color: "var(--st-dim-2)",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  myPick: {
+    flex: "none",
+    fontFamily: "var(--st-mono)",
+    fontSize: 10,
+    letterSpacing: "0.08em",
+    color: "var(--st-green-deep)",
+  },
+
+  // ---------- 공통 ----------
+  hint: {
+    color: "var(--st-mute)",
+    fontSize: 14,
+    padding: "20px 0",
+    lineHeight: 1.6,
+  },
+  emptyCard: {
+    background: "var(--st-surface)",
+    border: "1px dashed var(--st-line-3)",
+    borderRadius: 14,
+    padding: "26px 20px",
+    textAlign: "center",
+    fontSize: 13,
+    color: "var(--st-dim)",
+    lineHeight: 1.6,
+  },
+  emptyTitle: {
+    margin: "0 0 4px",
+    fontSize: 15,
+    fontWeight: 600,
+    color: "var(--st-ink)",
+  },
+  emptyText: {
+    margin: 0,
+    fontSize: 13,
+    color: "var(--st-mute)",
+    lineHeight: 1.6,
+    wordBreak: "keep-all",
+  },
+  toast: {
+    color: "#f4f7f9",
+    borderRadius: 11,
+    padding: "11px 16px",
+    fontSize: 13.5,
+    lineHeight: 1.5,
+    boxShadow: "0 8px 24px rgba(15,25,35,0.18)",
+    maxWidth: 420,
+    wordBreak: "keep-all",
+  },
+
+  // ---------- 공지 ----------
   noticeOverlay: {
     position: "fixed",
     inset: 0,
-    background: "rgba(16, 21, 31, 0.82)",
+    background: "rgba(23, 28, 34, 0.45)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -807,383 +2142,50 @@ const styles = {
     zIndex: 100,
   },
   noticeCard: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
     borderRadius: 16,
     maxWidth: 420,
     width: "100%",
+    padding: "26px 24px",
     textAlign: "center",
+    boxShadow: "0 18px 40px rgba(23,28,34,0.16)",
   },
   noticeBadge: {
     display: "inline-block",
-    fontFamily: "var(--font-display)",
-    fontSize: 12,
-    fontWeight: 700,
-    letterSpacing: "0.08em",
-    color: "var(--ink)",
-    background: "var(--dawn)",
+    fontFamily: "var(--st-mono)",
+    fontSize: 10.5,
+    fontWeight: 500,
+    letterSpacing: "0.12em",
+    color: "var(--st-green-deep)",
+    background: "var(--st-green-soft)",
     borderRadius: 999,
     padding: "4px 12px",
     marginBottom: 16,
   },
   noticeBody: {
     fontSize: 15,
-    lineHeight: 1.7,
-    color: "var(--paper)",
+    lineHeight: 1.75,
+    color: "var(--st-ink)",
     margin: 0,
+    wordBreak: "keep-all",
   },
   noticeSign: {
-    fontSize: 14,
-    color: "var(--paper-dim)",
+    fontSize: 13.5,
+    color: "var(--st-mute)",
     margin: "12px 0 0",
   },
   noticeButton: {
     width: "100%",
     marginTop: 22,
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "none",
+    background: "var(--st-green)",
+    color: "#fff",
+    border: 0,
     borderRadius: 12,
     padding: "13px 0",
-    fontWeight: 700,
+    fontWeight: 600,
     fontSize: 15,
     cursor: "pointer",
-  },
-  page: {
-    minHeight: "100vh",
-    maxWidth: 560,
-    margin: "0 auto",
-    padding: "0 20px 60px",
-  },
-  header: {
-    padding: "40px 0 24px",
-    textAlign: "center",
-  },
-  onAirBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 8,
-    fontFamily: "var(--font-display)",
-    fontSize: 13,
-    fontWeight: 700,
-    letterSpacing: "0.18em",
-    color: "var(--signal)",
-    border: "1px solid var(--signal)",
-    borderRadius: 999,
-    padding: "6px 14px",
-  },
-  onAirDot: {
-    width: 7,
-    height: 7,
-    borderRadius: "50%",
-    background: "var(--signal)",
-    boxShadow: "0 0 8px var(--signal)",
-  },
-  title: {
-    fontFamily: "var(--font-display)",
-    fontSize: 30,
-    fontWeight: 700,
-    margin: "16px 0 6px",
-    letterSpacing: "-0.01em",
-  },
-  subtitle: {
-    color: "var(--paper-dim)",
-    fontSize: 14,
-    margin: 0,
-  },
-  identityBar: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 12,
-    padding: "12px 16px",
-    marginBottom: 20,
-  },
-  identityText: {
-    fontSize: 14,
-    color: "var(--paper-dim)",
-  },
-  linkButton: {
-    background: "none",
-    border: "none",
-    color: "var(--dawn)",
-    fontSize: 13,
-    cursor: "pointer",
-    fontWeight: 600,
-  },
-  identityEditRow: {
-    display: "flex",
-    gap: 8,
-  },
-  identityError: {
-    color: "var(--signal)",
-    fontSize: 12,
-    margin: 0,
-  },
-  identityInputWrap: {
-    flex: 1,
-    display: "flex",
-    alignItems: "center",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 12,
-    padding: "0 14px",
-  },
-  identityInput: {
-    flex: 1,
-    background: "none",
-    border: "none",
-    outline: "none",
-    color: "var(--paper)",
-    fontSize: 15,
-    padding: "12px 0",
-  },
-  identitySuffix: {
-    color: "var(--paper-dim)",
-    fontSize: 14,
-  },
-  primaryButtonSmall: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "none",
-    borderRadius: 12,
-    padding: "0 20px",
-    fontWeight: 700,
-    fontSize: 14,
-    cursor: "pointer",
-  },
-  tabs: {
-    display: "flex",
-    gap: 4,
-    marginBottom: 20,
-    background: "var(--ink-soft)",
-    borderRadius: 12,
-    padding: 4,
-  },
-  tabButton: {
-    flex: 1,
-    background: "none",
-    border: "none",
-    color: "var(--paper-dim)",
-    padding: "10px 0",
-    borderRadius: 8,
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  tabButtonActive: {
-    background: "var(--ink)",
-    color: "var(--paper)",
-  },
-  main: {
-    minHeight: 300,
-  },
-  searchInput: {
-    width: "100%",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 12,
-    padding: "14px 16px",
-    color: "var(--paper)",
-    fontSize: 15,
-    outline: "none",
-    marginBottom: 16,
-  },
-  hint: {
-    color: "var(--paper-dim)",
-    fontSize: 14,
-    textAlign: "center",
-    padding: "30px 0",
-  },
-  messageBox: {
-    // border는 호출부에서 색까지 포함해 지정합니다.
-    borderRadius: 10,
-    padding: "10px 14px",
-    fontSize: 13,
-    marginBottom: 14,
-  },
-  resultList: {
-    listStyle: "none",
-    padding: 0,
-    margin: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: 10,
-  },
-  resultItem: {
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 14,
-    padding: 14,
-  },
-  albumArt: {
-    width: 56,
-    height: 56,
-    borderRadius: 10,
-    objectFit: "cover",
-    flexShrink: 0,
-    // 밝은 앨범아트가 어두운 카드 위에서 붕 떠 보이지 않도록 아주 옅은 테두리를 둡니다.
-    border: "1px solid var(--ink-line)",
-  },
-  resultInfo: {
-    flex: 1,
-    minWidth: 0,
-  },
-  resultTitle: {
-    fontSize: 14,
-    fontWeight: 600,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  resultArtist: {
-    fontSize: 12,
-    color: "var(--paper-dim)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  resultTitleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-  },
-  explicitBadge: {
-    fontSize: 10,
-    fontWeight: 800,
-    lineHeight: 1.4,
-    background: "var(--signal)",
-    color: "white",
-    borderRadius: 5,
-    padding: "1px 6px",
-    flexShrink: 0,
-  },
-  explicitNotice: {
-    fontSize: 11,
-    color: "var(--signal)",
-    marginTop: 6,
-    marginBottom: 0,
-  },
-  quotaBar: {
-    fontSize: 13,
-    color: "var(--paper)",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 10,
-    padding: "9px 14px",
-    marginBottom: 14,
-  },
-  quotaDim: {
-    color: "var(--paper-dim)",
-  },
-  moreButton: {
-    width: "100%",
-    marginTop: 10,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper)",
-    borderRadius: 12,
-    padding: "12px 0",
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  moreCount: {
-    color: "var(--paper-dim)",
-    fontWeight: 500,
-  },
-  manualToggleWrap: {
-    marginTop: 20,
-    textAlign: "center",
-  },
-  manualToggleButton: {
-    background: "none",
-    border: "none",
-    color: "var(--paper-dim)",
-    fontSize: 13,
-    textDecoration: "underline",
-    cursor: "pointer",
-    padding: 8,
-  },
-  manualCard: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 12,
-    padding: 16,
-    textAlign: "left",
-  },
-  manualCardHint: {
-    fontSize: 12,
-    color: "var(--paper-dim)",
-    marginTop: 0,
-    marginBottom: 10,
-    lineHeight: 1.6,
-  },
-  manualCancelButton: {
-    background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
-    borderRadius: 10,
-    padding: "9px 14px",
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  previewWrap: {
-    marginTop: 8,
-  },
-  scheduleTag: {
-    fontSize: 11,
-    color: "var(--dawn)",
-    marginTop: 4,
-    fontWeight: 600,
-  },
-  rejectTag: {
-    fontSize: 11,
-    color: "var(--signal)",
-    marginTop: 4,
-  },
-  applyButton: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "none",
-    borderRadius: 10,
-    padding: "9px 14px",
-    fontSize: 13,
-    fontWeight: 700,
-    cursor: "pointer",
-    flexShrink: 0,
-  },
-  appliedButton: {
-    background: "none",
-    border: "1px solid var(--ok)",
-    color: "var(--ok)",
-    cursor: "default",
-  },
-  statusBadge: {
-    fontSize: 12,
-    fontWeight: 700,
-    flexShrink: 0,
-  },
-  searchRow: {
-    display: "flex",
-    gap: 8,
-    marginBottom: 16,
-  },
-  searchButton: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "none",
-    borderRadius: 12,
-    padding: "0 18px",
-    fontSize: 14,
-    fontWeight: 700,
-    cursor: "pointer",
-    flexShrink: 0,
+    minHeight: 48,
   },
 };

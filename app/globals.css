@@ -1,4 +1,9 @@
+/* 방송부 화면(/admin)용 — Space Grotesk / Manrope */
 @import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap");
+/* 학생 화면(/)용 — IBM Plex Sans KR / IBM Plex Mono / Newsreader.
+   Gowun Batang은 "on air" 옆 제목의 한글 부분에만 쓰입니다(Newsreader에는 한글이 없음).
+   그래서 400 한 가지 굵기만 받습니다 — 한글 웹폰트는 굵기 하나가 곧 수백 KB입니다. */
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Gowun+Batang&display=swap");
 
 :root {
   /* 색상: 새벽 방송실 컨셉 - 짙은 네이비에서 여명의 앰버로 */
@@ -98,4 +103,263 @@ input:focus {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+
+/* ============================================================================
+   학생 화면 (/) — 밝은 슬레이트 테마
+   ----------------------------------------------------------------------------
+   방송부 화면(/admin)은 계속 어두운 테마입니다. 두 화면이 :root 변수를 공유하면
+   한쪽 색을 바꿀 때마다 다른 쪽이 같이 망가지므로, 학생 화면 토큰은 전부
+   .st-root 아래에만 둡니다.
+
+   레이아웃 전환(하단 탭 / 상단 탭 / 좌측 레일)을 JS 창 폭이 아니라 미디어 쿼리로
+   하는 이유: 창 폭은 첫 렌더 때 알 수 없어서, JS로 고르면 휴대폰에서 데스크톱
+   사이드바가 한 프레임 번쩍인 뒤 하단 탭으로 바뀝니다. CSS로 하면 그 깜빡임이 없고
+   JS가 늦게 와도 레이아웃이 맞습니다.
+   ============================================================================ */
+
+.st-root {
+  --st-bg: #f1f4f7;
+  --st-surface: #fff;
+  --st-line: #e3e8ed;
+  --st-line-2: #dfe5ea;
+  --st-line-3: #d3dae1;
+  --st-ink: #171c22;
+  --st-ink-2: #3b4753;
+  --st-dim: #5c6874;
+  --st-dim-2: #6c7885;
+  --st-mute: #8b97a3;
+  --st-mute-2: #93a0ac;
+  --st-faint: #a3aeb9;
+  --st-faint-2: #b3bdc7;
+  --st-rule: #e8edf1;
+  --st-field: #fafcfd;
+
+  /* 시그널은 초록 하나뿐입니다. 액션·ON AIR·승인 모두 이 색만 씁니다. */
+  --st-green: oklch(0.62 0.16 145);
+  --st-green-deep: oklch(0.45 0.14 145);
+  --st-green-soft: oklch(0.96 0.03 145);
+  --st-red: oklch(0.58 0.16 25);
+  --st-red-deep: oklch(0.5 0.15 25);
+  --st-red-soft: oklch(0.96 0.03 25);
+  --st-amber-deep: oklch(0.48 0.13 85);
+  --st-amber-soft: oklch(0.96 0.04 85);
+
+  --st-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
+  /* IBM Plex Mono에는 한글이 없습니다. 두 번째로 Plex Sans KR을 두어야
+     "이번 주 남은 신청" 같은 한글 라벨이 제멋대로인 시스템 폰트로 떨어지지 않습니다.
+     숫자·영문은 그대로 Plex Mono로 나오므로 라벨의 성격은 유지됩니다. */
+  --st-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, SFMono-Regular, monospace;
+  --st-serif: Newsreader, "Gowun Batang", serif;
+
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--st-bg);
+  color: var(--st-ink);
+  font-family: var(--st-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+/* 스크롤을 끝까지 당겼을 때 뒤에서 어두운 body가 비치지 않도록. */
+body:has(.st-root) {
+  background: #f1f4f7;
+}
+
+.st-root input,
+.st-root button,
+.st-root textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.st-root :focus-visible {
+  outline: 2px solid var(--st-green);
+  outline-offset: 2px;
+}
+
+/* ON AIR 점. 색만으로 상태를 알리지 않도록 옆에는 항상 글자가 함께 옵니다. */
+@keyframes stPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.st-dot {
+  border-radius: 50%;
+  background: var(--st-green);
+  animation: stPulse 2.4s ease-in-out infinite;
+  flex: none;
+}
+
+/* ---------- 레이아웃 전환 ----------
+   ~767px  : 하단 탭바        (mobile)
+   768~1023: 상단 탭          (tablet 세로)
+   1024~   : 좌측 레일 236px  (tablet 가로 / desktop) */
+
+.st-rail { display: none; }
+.st-topnav { display: none; }
+.st-barnav { display: flex; }
+.st-headlogo { display: flex; }
+.st-pagetitle { display: none; }
+.st-headaccount { display: none; }
+.st-footcredit { display: none; }
+
+@media (min-width: 768px) {
+  .st-barnav { display: none; }
+  .st-topnav { display: flex; }
+  .st-headaccount { display: inline-flex; }
+  .st-footcredit { display: flex; }
+}
+
+@media (min-width: 1024px) {
+  .st-topnav { display: none; }
+  .st-headaccount { display: none; }
+  .st-rail { display: flex; }
+  .st-headlogo { display: none; }
+  .st-pagetitle { display: block; }
+}
+
+/* ---------- 앨범아트 ----------
+   이미지가 없는 곡(직접 등록곡 등)은 곡명 첫 글자를 얹은 색 타일로 대신합니다.
+   빈 회색 네모가 줄지어 있으면 어느 카드가 어느 곡인지 눈으로 구분이 안 됩니다. */
+.st-art,
+.st-art-md,
+.st-art-sm {
+  flex: none;
+  object-fit: cover;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--st-serif);
+  color: #fff;
+  overflow: hidden;
+}
+.st-art { width: 50px; height: 50px; border-radius: 9px; font-size: 20px; }
+.st-art-md { width: 52px; height: 52px; border-radius: 9px; font-size: 21px; }
+.st-art-sm { width: 42px; height: 42px; border-radius: 7px; font-size: 17px; }
+
+@media (min-width: 768px) {
+  .st-art { width: 62px; height: 62px; font-size: 24px; }
+}
+
+/* ---------- 카드 격자 ---------- */
+.st-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 10px;
+}
+.st-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 8px;
+}
+.st-manual-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+/* 좁은 화면에서 minmax의 최소값이 화면보다 넓어 가로 스크롤이 생기는 걸 막습니다. */
+@media (max-width: 400px) {
+  .st-results,
+  .st-schedule-grid,
+  .st-manual-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.st-result-card { padding: 9px; }
+@media (min-width: 768px) {
+  .st-result-card { padding: 12px; }
+}
+
+.st-card-hover { transition: border-color 0.15s ease; }
+.st-card-hover:hover { border-color: var(--st-line-3); }
+
+/* ---------- 앱 셸 ----------
+   문서 자체가 스크롤되고, 레일과 헤더만 따라붙습니다.
+   (시안은 고정 높이 프레임 안이라 main이 스크롤되지만, 실제 페이지에서 그렇게 하면
+   모바일 브라우저 주소창이 접히고 펼쳐질 때 안쪽 스크롤이 함께 튑니다.) */
+.st-shell {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.st-rail {
+  width: 236px;
+  flex: none;
+  flex-direction: column;
+  background: var(--st-surface);
+  border-right: 1px solid var(--st-line);
+  padding: 24px 18px 18px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+}
+.st-maincol {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.st-header {
+  flex: none;
+  background: var(--st-surface);
+  border-bottom: 1px solid var(--st-line);
+  padding: 0 20px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.st-headinner {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 60px;
+}
+.st-main {
+  flex: 1;
+  padding: 22px 20px 32px;
+}
+.st-mainwrap {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+/* 하단 탭바는 화면에 고정합니다. 문서 끝에 두면 목록이 짧을 때 화면 중간에 떠 버립니다. */
+.st-barnav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: var(--st-surface);
+  border-top: 1px solid var(--st-line);
+  padding: 6px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+@media (max-width: 767px) {
+  /* 고정된 탭바가 마지막 카드를 가리지 않도록 그만큼 자리를 비웁니다. */
+  .st-root { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+}
+
+.st-toastwrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  padding: 0 20px;
+  pointer-events: none;
+}
+@media (min-width: 768px) {
+  .st-toastwrap { bottom: 28px; }
 }
