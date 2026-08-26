@@ -253,6 +253,26 @@ function Dashboard({ onAuthFail }) {
     }
   }, [adminFetch]);
 
+  // 심사가 실패할 때 원인을 가르기 위한 진단. 상태 코드와 응답 원문을 그대로 보여줍니다.
+  async function testScreening() {
+    setScreenBusy(true);
+    setScreenMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen?test=1", { method: "POST" });
+      const d = out.diagnosis || {};
+      setScreenMessage({
+        type: d.ok ? "ok" : "error",
+        text: d.ok
+          ? `연결 정상 · 모델 ${d.model} · 응답 ${JSON.stringify(d.results)}`
+          : `모델 ${d.model || "?"} · ${d.error || d.reason || "알 수 없는 실패"}`,
+      });
+    } catch (err) {
+      setScreenMessage({ type: "error", text: err.message });
+    } finally {
+      setScreenBusy(false);
+    }
+  }
+
   async function runScreening() {
     setScreenBusy(true);
     setScreenMessage(null);
@@ -435,6 +455,7 @@ function Dashboard({ onAuthFail }) {
           screenBusy={screenBusy}
           screenMessage={screenMessage}
           onRunScreening={runScreening}
+          onTestScreening={testScreening}
         />
       )}
 
@@ -594,6 +615,7 @@ function DashboardOverview({
   screenBusy,
   screenMessage,
   onRunScreening,
+  onTestScreening,
 }) {
   if (requests === null) {
     return <p style={styles.hint}>불러오는 중…</p>;
@@ -778,6 +800,13 @@ function DashboardOverview({
                   : screening.unscreened > 0
                   ? `${Math.min(screening.unscreened, screening.maxPerRun)}곡 심사하기`
                   : "심사할 새 곡 없음"}
+              </button>
+              <button
+                style={styles.aiTestButton}
+                disabled={screenBusy}
+                onClick={onTestScreening}
+              >
+                연결 테스트
               </button>
               {screenMessage && (
                 <p
@@ -2593,10 +2622,25 @@ const styles = {
     fontWeight: 700,
     cursor: "pointer",
   },
+  aiTestButton: {
+    width: "100%",
+    marginTop: 8,
+    background: "none",
+    color: "var(--ad-dim)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: "9px 0",
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
   aiResult: {
     fontSize: 12,
     lineHeight: 1.6,
     margin: "10px 0 0",
+    // 진단 응답은 한 줄이 길어서 그대로 두면 패널 밖으로 넘칩니다.
+    wordBreak: "break-word",
+    whiteSpace: "pre-wrap",
   },
   rebroadcastBox: {
     background: "rgba(255,180,84,0.12)",

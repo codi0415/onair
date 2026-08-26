@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { requireAdmin } from "@/lib/adminAuth";
 import { songKey } from "@/lib/songKey";
-import { screenSongs, geminiEnabled, geminiModel, GEMINI_BATCH_SIZE } from "@/lib/gemini";
+import {
+  screenSongs,
+  geminiEnabled,
+  geminiModel,
+  diagnose,
+  GEMINI_BATCH_SIZE,
+} from "@/lib/gemini";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,6 +58,12 @@ export async function GET(request) {
 export async function POST(request) {
   const auth = requireAdmin(request);
   if (!auth.ok) return auth.response;
+
+  // 연결 진단: 곡 한 개로 실제 호출을 해 보고 상태 코드와 응답 원문을 그대로 돌려줍니다.
+  // 결과를 저장하지 않으므로 몇 번을 눌러도 심사 기록이 오염되지 않습니다.
+  if (new URL(request.url).searchParams.get("test") === "1") {
+    return NextResponse.json({ diagnosis: await diagnose() }, { headers: NO_STORE });
+  }
 
   if (!geminiEnabled()) {
     return NextResponse.json(
