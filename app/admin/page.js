@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, Children } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
+import { classifyDate } from "@/lib/schoolCalendar";
 import AudioPreview from "@/app/components/AudioPreview";
 import {
   songKey,
@@ -158,7 +159,7 @@ export default function AdminPage() {
 
   if (restoring) {
     return (
-      <div style={styles.loginPage}>
+      <div className="ad-root" style={styles.loginPage}>
         <p style={styles.hint}>확인 중…</p>
       </div>
     );
@@ -166,7 +167,7 @@ export default function AdminPage() {
 
   if (!authed) {
     return (
-      <div style={styles.loginPage}>
+      <div className="ad-root" style={styles.loginPage}>
         <div style={styles.loginCard}>
           <div style={styles.onAirBadge}>
             <span style={styles.onAirDot} />
@@ -199,6 +200,10 @@ function Dashboard({ onAuthFail }) {
   const [filter, setFilter] = useState("pending");
   const [requests, setRequests] = useState(null);
   const [blocklist, setBlocklist] = useState([]);
+  // Gemini 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
+  const [screening, setScreening] = useState(null);
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [screenMessage, setScreenMessage] = useState(null);
   // 방송부가 들어오자마자 "지금 뭘 해야 하는지"부터 보이도록 대시보드를 첫 화면으로 둡니다.
   const [view, setView] = useState("dashboard"); // "dashboard" | "queue" | "list" | "calendar" | "manual" | "blocklist" | "danger"
   const [loadError, setLoadError] = useState(null);
@@ -234,6 +239,39 @@ function Dashboard({ onAuthFail }) {
     }
   }, [adminFetch]);
 
+  const loadScreening = useCallback(async () => {
+    try {
+      const data = await adminFetch("/api/admin/screen");
+      const map = new Map();
+      for (const row of data.screenings || []) {
+        map.set(row.song_key, { verdict: row.verdict, reason: row.reason });
+      }
+      setScreening({ ...data, map });
+    } catch {
+      // 사전심사는 보조 신호라, 못 받아와도 화면 전체를 막지 않습니다.
+      setScreening(null);
+    }
+  }, [adminFetch]);
+
+  async function runScreening() {
+    setScreenBusy(true);
+    setScreenMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen", { method: "POST" });
+      const parts = [`${out.screened}곡 심사 완료`];
+      if (out.flagged) parts.push(`확인 필요 ${out.flagged}곡`);
+      if (out.remaining) parts.push(`남은 곡 ${out.remaining}곡`);
+      if (out.rateLimited) parts.push("무료 한도에 걸려 중단됨 — 잠시 후 다시 눌러 주세요");
+      if (out.errors?.length) parts.push(out.errors[0]);
+      setScreenMessage({ type: out.errors?.length ? "error" : "ok", text: parts.join(" · ") });
+      await loadScreening();
+    } catch (err) {
+      setScreenMessage({ type: "error", text: err.message });
+    } finally {
+      setScreenBusy(false);
+    }
+  }
+
   const loadBlocklist = useCallback(async () => {
     try {
       const data = await adminFetch("/api/admin/blocklist");
@@ -246,6 +284,7 @@ function Dashboard({ onAuthFail }) {
   useEffect(() => {
     loadRequests();
     loadBlocklist();
+    loadScreening();
 
     // 10초마다 자동으로 새 요청이 있는지 확인합니다.
     // 화면이 백그라운드 탭으로 가려져 있을 때는 불필요한 요청을 줄이기 위해 멈춥니다.
@@ -256,7 +295,7 @@ function Dashboard({ onAuthFail }) {
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [loadRequests, loadBlocklist]);
+  }, [loadRequests, loadBlocklist, loadScreening]);
 
   // 같은 곡을 여러 학생이 신청한 경우 한 카드로 묶여 있으므로, 처리도 그 그룹 전체에 적용합니다.
   // 신청자마다 각각 결과 메일을 받아야 하니 건별로 PATCH를 보냅니다(보통 1~3건).
@@ -331,6 +370,7 @@ function Dashboard({ onAuthFail }) {
   }
 
   return (
+    <div className="ad-root">
     <div
       style={{
         ...styles.page,
@@ -364,7 +404,7 @@ function Dashboard({ onAuthFail }) {
           {/* 공용 PC에서 자리를 뜰 때 세션을 즉시 끊을 수단이 필요합니다.
               쿠키를 서버에서 지우므로, 브라우저를 닫지 않아도 로그아웃됩니다. */}
           <button
-            style={{ ...styles.linkButton, color: "var(--signal)" }}
+            style={{ ...styles.linkButton, color: "var(--ad-red)" }}
             onClick={async () => {
               try {
                 await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
@@ -379,7 +419,7 @@ function Dashboard({ onAuthFail }) {
       </header>
 
       {loadError && (
-        <div style={{ ...styles.messageBox, border: "1px solid var(--signal)", color: "var(--signal)" }}>
+        <div style={{ ...styles.messageBox, border: "1px solid var(--ad-red)", color: "var(--ad-red)" }}>
           {loadError}
         </div>
       )}
@@ -391,6 +431,10 @@ function Dashboard({ onAuthFail }) {
           onGoToList={goToList}
           onGoToView={setView}
           isMobile={isMobile}
+          screening={screening}
+          screenBusy={screenBusy}
+          screenMessage={screenMessage}
+          onRunScreening={runScreening}
         />
       )}
 
@@ -479,11 +523,13 @@ function Dashboard({ onAuthFail }) {
                 isMobile={isMobile}
                 broadcastIndex={broadcastIndex}
                 todayKey={todayKey}
+                screening={screening?.map}
               />
             ))}
           </ul>
         </>
       )}
+    </div>
     </div>
   );
 }
@@ -538,7 +584,17 @@ function friendlyDate(dateKey) {
   return `${m}월 ${d}일 (${WEEKDAYS[date.getDay()]})`;
 }
 
-function DashboardOverview({ requests, onUpdate, onGoToList, onGoToView, isMobile }) {
+function DashboardOverview({
+  requests,
+  onUpdate,
+  onGoToList,
+  onGoToView,
+  isMobile,
+  screening,
+  screenBusy,
+  screenMessage,
+  onRunScreening,
+}) {
   if (requests === null) {
     return <p style={styles.hint}>불러오는 중…</p>;
   }
@@ -682,6 +738,61 @@ function DashboardOverview({ requests, onUpdate, onGoToList, onGoToView, isMobil
                 }
               />
             ))
+          )}
+        </Panel>
+
+        {/* Gemini 사전심사 */}
+        <Panel title="AI 사전심사" badge={screening?.enabled ? screening.model : "꺼짐"}>
+          {!screening ? (
+            <EmptyNote>불러오는 중…</EmptyNote>
+          ) : !screening.enabled ? (
+            <EmptyNote>
+              GEMINI_API_KEY를 설정하면 신청곡을 미리 훑어 부적절한 곡을 골라 줍니다.
+            </EmptyNote>
+          ) : (
+            <>
+              <div style={styles.aiCountRow}>
+                <span style={styles.aiCount}>
+                  <b style={{ color: "var(--ad-red-deep)" }}>{screening.counts.block}</b> 부적절
+                </span>
+                <span style={styles.aiCount}>
+                  <b style={{ color: "var(--ad-amber-deep)" }}>{screening.counts.warn}</b> 확인 권장
+                </span>
+                <span style={styles.aiCount}>
+                  <b>{screening.counts.ok}</b> 문제 없음
+                </span>
+              </div>
+              <p style={styles.aiHint}>
+                {screening.unscreened > 0
+                  ? `아직 심사하지 않은 곡 ${screening.unscreened}곡이 있습니다.`
+                  : "모든 신청곡이 심사되었습니다."}{" "}
+                곡마다 한 번만 부르므로 같은 곡이 여러 번 신청돼도 추가 비용이 없습니다.
+              </p>
+              <button
+                style={styles.aiButton}
+                disabled={screenBusy || screening.unscreened === 0}
+                onClick={onRunScreening}
+              >
+                {screenBusy
+                  ? "심사 중…"
+                  : screening.unscreened > 0
+                  ? `${Math.min(screening.unscreened, screening.maxPerRun)}곡 심사하기`
+                  : "심사할 새 곡 없음"}
+              </button>
+              {screenMessage && (
+                <p
+                  style={{
+                    ...styles.aiResult,
+                    color:
+                      screenMessage.type === "error"
+                        ? "var(--ad-red-deep)"
+                        : "var(--ad-accent-deep)",
+                  }}
+                >
+                  {screenMessage.text}
+                </p>
+              )}
+            </>
           )}
         </Panel>
 
@@ -835,10 +946,10 @@ function PanelColumns({ isMobile, children }) {
 
 function StatTile({ label, value, note, tone = "muted", onClick }) {
   const toneColor = {
-    ok: "var(--ok)",
-    warn: "var(--signal)",
-    accent: "var(--dawn)",
-    muted: "var(--paper-dim)",
+    ok: "var(--ad-accent)",
+    warn: "var(--ad-red)",
+    accent: "var(--ad-accent)",
+    muted: "var(--ad-dim)",
   }[tone];
 
   return (
@@ -858,7 +969,7 @@ function Panel({ title, badge, action, tone, children }) {
         ...styles.panel,
         // border 축약형과 borderColor를 섞으면 tone이 바뀔 때 색이 잘못 남습니다(React 경고).
         // 축약형은 축약형으로만 덮어씁니다.
-        ...(tone === "warn" ? { border: "1px solid var(--signal)" } : {}),
+        ...(tone === "warn" ? { border: "1px solid var(--ad-red)" } : {}),
       }}
     >
       <div style={styles.panelHead}>
@@ -868,7 +979,7 @@ function Panel({ title, badge, action, tone, children }) {
             style={{
               ...styles.panelBadge,
               ...(tone === "warn"
-                ? { color: "var(--signal)", border: "1px solid var(--signal)" }
+                ? { color: "var(--ad-red)", border: "1px solid var(--ad-red)" }
                 : {}),
             }}
           >
@@ -892,7 +1003,7 @@ function SongRow({ request: r, meta, action, warn, highlight }) {
       {r.album_image_url ? (
         <img src={r.album_image_url} alt="" style={styles.songArt} />
       ) : (
-        <div style={{ ...styles.songArt, background: "var(--ink-line)" }} />
+        <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
       )}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={styles.songTitleRow}>
@@ -914,7 +1025,15 @@ function EmptyNote({ children }) {
   return <p style={styles.emptyNote}>{children}</p>;
 }
 
-function RequestCard({ group, onUpdate, onDelete, isMobile, broadcastIndex, todayKey }) {
+function RequestCard({
+  group,
+  onUpdate,
+  onDelete,
+  isMobile,
+  broadcastIndex,
+  todayKey,
+  screening,
+}) {
   // 같은 곡을 여러 명이 신청했으면 group에 여러 건이 들어옵니다.
   // 대표(r)는 가장 먼저 신청한 건이고, 처리는 항상 그룹 전체(ids)에 적용합니다.
   const r = group[0];
@@ -949,6 +1068,11 @@ function RequestCard({ group, onUpdate, onDelete, isMobile, broadcastIndex, toda
       ? broadcastIndex?.get(songKey(r.title, r.artist))
       : null;
 
+  // Gemini 사전심사 결과. ok는 굳이 알릴 필요가 없어 표시하지 않습니다
+  // (전부 배지가 붙으면 정작 봐야 할 warn/block이 묻힙니다).
+  const ai = screening?.get(songKey(r.title, r.artist));
+  const aiFlag = ai && ai.verdict !== "ok" ? ai : null;
+
   return (
     <li style={styles.card}>
       <div style={{ ...styles.cardTop, flexDirection: isMobile ? "column" : "row" }}>
@@ -956,7 +1080,7 @@ function RequestCard({ group, onUpdate, onDelete, isMobile, broadcastIndex, toda
           {r.album_image_url ? (
             <img src={r.album_image_url} alt="" style={styles.albumArt} />
           ) : (
-            <div style={{ ...styles.albumArt, background: "var(--ink-line)" }} />
+            <div style={{ ...styles.albumArt, background: "var(--ad-line)" }} />
           )}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={styles.cardTitleRow}>
@@ -998,6 +1122,21 @@ function RequestCard({ group, onUpdate, onDelete, isMobile, broadcastIndex, toda
           <div style={styles.rebroadcastHint}>
             같은 곡을 또 내보내도 괜찮은지 확인해 주세요. 반려한다면 사유에
             &ldquo;최근에 이미 방송된 곡입니다&rdquo;를 쓰면 학생에게 그대로 전달됩니다.
+          </div>
+        </div>
+      )}
+
+      {aiFlag && (
+        <div
+          style={{
+            ...styles.aiBox,
+            ...(aiFlag.verdict === "block" ? styles.aiBoxBlock : {}),
+          }}
+        >
+          {aiFlag.verdict === "block" ? "AI 판정: 부적절" : "AI 판정: 확인 권장"}
+          {aiFlag.reason ? ` — ${aiFlag.reason}` : ""}
+          <div style={styles.rebroadcastHint}>
+            제목·아티스트만 보고 낸 예측이라 틀릴 수 있습니다. 직접 들어 보고 정해 주세요.
           </div>
         </div>
       )}
@@ -1149,7 +1288,7 @@ function QueueRow({ r, no, canComplete, isMobile, people, onComplete }) {
         {r.album_image_url ? (
           <img src={r.album_image_url} alt="" style={styles.songArt} />
         ) : (
-          <div style={{ ...styles.songArt, background: "var(--ink-line)" }} />
+          <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={styles.queueTitle}>{r.title}</div>
@@ -1230,9 +1369,9 @@ function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
 
       {/* 날짜가 지났는데 완료 처리가 안 된 방송 — 그냥 두면 예정 목록에 영원히 남습니다 */}
       {overdueDates.length > 0 && (
-        <section style={{ ...styles.queueDay, border: "1px solid var(--signal)" }}>
+        <section style={{ ...styles.queueDay, border: "1px solid var(--ad-red)" }}>
           <div style={styles.queueDayHead}>
-            <span style={{ ...styles.queueDayDate, color: "var(--signal)" }}>
+            <span style={{ ...styles.queueDayDate, color: "var(--ad-red)" }}>
               완료 처리가 밀린 방송
             </span>
             <span style={styles.queueDayCount}>
@@ -1270,6 +1409,16 @@ function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
             <div style={styles.queueDayHead}>
               <span style={styles.queueDayDate}>{friendlyDate(date)}</span>
               {rel && <span style={styles.queueDayBadge}>{rel}</span>}
+              {/* 학사일정상 방송이 없는 날에 곡이 배정돼 있으면 그 곡은 그냥 안 나갑니다.
+                  달력에서만 알려주면 이 화면만 보고 넘어갈 때 놓칩니다. */}
+              {!classifyDate(date).broadcast && (
+                <span style={styles.queueDayClosed}>
+                  방송 없음 · {classifyDate(date).reason}
+                </span>
+              )}
+              {classifyDate(date).caution && (
+                <span style={styles.queueDayCaution}>{classifyDate(date).caution}</span>
+              )}
               <span style={styles.queueDayCount}>{songs.length}곡</span>
               {canComplete && songs.length > 1 && (
                 <button
@@ -1310,7 +1459,7 @@ function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
                   {g[0].album_image_url ? (
                     <img src={g[0].album_image_url} alt="" style={styles.songArt} />
                   ) : (
-                    <div style={{ ...styles.songArt, background: "var(--ink-line)" }} />
+                    <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
                   )}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={styles.queueTitle}>{g[0].title}</div>
@@ -1411,6 +1560,8 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
           if (day === null)
             return <div key={idx} style={{ ...styles.calendarCellEmpty, minHeight: cellMinHeight }} />;
           const key = dateKey(day);
+          // 학사일정 기준 방송 여부. 방학·공휴일 칸에 곡을 배정하면 그 곡은 그냥 안 나갑니다.
+          const school = classifyDate(key);
           const songs = dedupeBySong(rawByDate[key] || []);
           const pending = unplayedIds(key).length;
           const isToday = key === todayKey;
@@ -1428,10 +1579,12 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
               style={{
                 ...styles.calendarCell,
                 minHeight: cellMinHeight,
+                ...(!school.broadcast ? styles.calendarCellClosed : {}),
                 ...(isToday ? styles.calendarCellToday : {}),
                 ...(showDone && !isToday ? styles.calendarCellOverdue : {}),
                 ...(isPast && !showDone ? styles.calendarCellPast : {}),
               }}
+              title={school.broadcast ? school.caution || "" : `방송 없음 · ${school.reason}`}
               onClick={() => setDayFor(key)}
             >
               <div style={styles.calendarDayRow}>
@@ -1440,6 +1593,15 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
                 </span>
                 {songs.length > 0 && <span style={styles.calendarDayCount}>{songs.length}</span>}
               </div>
+
+              {/* 방송이 없는 날은 왜 없는지를 칸 안에 적어 둡니다.
+                  모바일은 칸 폭이 좁아 글자가 잘리므로 title 속성으로만 남깁니다. */}
+              {!isMobile && !school.broadcast && (
+                <div style={styles.calendarClosedTag}>{school.reason}</div>
+              )}
+              {!isMobile && school.broadcast && school.caution && (
+                <div style={styles.calendarCautionTag}>{school.caution}</div>
+              )}
 
               {isMobile ? (
                 songs.length > 0 && (
@@ -1495,6 +1657,16 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
           <div style={styles.modalBox} onClick={(e) => e.stopPropagation()}>
             <div style={styles.modalHead}>
               <h3 style={styles.modalTitle}>{friendlyDate(dayFor)}</h3>
+              {/* 곡을 고르기 직전이 방송 여부를 알려야 할 가장 중요한 순간입니다.
+                  달력 칸에만 표시하면 창을 연 뒤에는 안 보입니다. */}
+              {!classifyDate(dayFor).broadcast && (
+                <span style={styles.queueDayClosed}>
+                  방송 없음 · {classifyDate(dayFor).reason}
+                </span>
+              )}
+              {classifyDate(dayFor).caution && (
+                <span style={styles.queueDayCaution}>{classifyDate(dayFor).caution}</span>
+              )}
               {relativeDayLabel(dayFor, todayKey) && (
                 <span style={styles.queueDayBadge}>{relativeDayLabel(dayFor, todayKey)}</span>
               )}
@@ -1637,7 +1809,8 @@ function BlocklistManager({ blocklist, adminFetch, onChange }) {
         </button>
       </div>
       {error && <p style={styles.errorText}>{error}</p>}
-      <ul style={styles.list}>
+      {/* 입력줄과 목록 첫 칸이 딱 붙어서 한 덩어리로 보이던 걸 띄웁니다. */}
+      <ul style={{ ...styles.list, marginTop: 14 }}>
         {blocklist.map((k) => (
           <li key={k.id} style={styles.keywordRow}>
             <span>{k.keyword}</span>
@@ -1704,8 +1877,8 @@ function ManualAddForm({ adminFetch, onAdded }) {
         <div
           style={{
             ...styles.messageBox,
-            border: `1px solid ${message.type === "error" ? "var(--signal)" : "var(--ok)"}`,
-            color: message.type === "error" ? "var(--signal)" : "var(--ok)",
+            border: `1px solid ${message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)"}`,
+            color: message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)",
           }}
         >
           {message.text}
@@ -1811,8 +1984,8 @@ function DangerZone({ adminFetch, onChange }) {
         <div
           style={{
             ...styles.messageBox,
-            border: `1px solid ${message.type === "error" ? "var(--signal)" : "var(--ok)"}`,
-            color: message.type === "error" ? "var(--signal)" : "var(--ok)",
+            border: `1px solid ${message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)"}`,
+            color: message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)",
           }}
         >
           {message.text}
@@ -1828,7 +2001,7 @@ function DangerZone({ adminFetch, onChange }) {
                 <p style={styles.dangerConfirmText}>
                   아래 입력창에 <b>삭제 확인 문구</b>를 정확히 입력해야 삭제가 실행됩니다.
                   <br />
-                  <span style={{ color: "var(--paper-dim)" }}>
+                  <span style={{ color: "var(--ad-dim)" }}>
                     문구는 서버 환경변수(ADMIN_RESET_PASSPHRASE)에만 있습니다. 모르면 방송부 담당자에게 문의하세요.
                   </span>
                 </p>
@@ -1882,14 +2055,14 @@ const styles = {
     display: "flex",
     justifyContent: "space-between",
     gap: 16,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 16,
     padding: "22px 24px",
   },
   heroLabel: {
     fontSize: 13,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontWeight: 600,
     marginBottom: 6,
   },
@@ -1899,23 +2072,23 @@ const styles = {
     fontWeight: 700,
     lineHeight: 1,
     letterSpacing: "-0.02em",
-    color: "var(--paper)",
+    color: "var(--ad-ink)",
   },
   heroUnit: {
     fontSize: 20,
     fontWeight: 600,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginLeft: 4,
   },
   heroSub: {
     fontSize: 13,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginTop: 10,
   },
   heroButton: {
     flexShrink: 0,
-    background: "var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
     border: "none",
     borderRadius: 10,
     padding: "11px 18px",
@@ -1933,8 +2106,8 @@ const styles = {
     alignItems: "flex-start",
     gap: 4,
     minWidth: 0,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: "14px 16px",
     cursor: "pointer",
@@ -1942,7 +2115,7 @@ const styles = {
   },
   statLabel: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontWeight: 600,
   },
   statValue: {
@@ -1952,7 +2125,7 @@ const styles = {
   },
   statNote: {
     fontSize: 11,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
   },
   // 두 세로줄을 직접 만들어 패널을 나눠 담습니다(PanelColumns 참고).
   // 같은 줄에 놓인 두 패널의 높이가 서로를 끌고 다니지 않아 빈칸도, 겹침도 없습니다.
@@ -1971,8 +2144,8 @@ const styles = {
     gap: 12,
   },
   panel: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: 16,
     minWidth: 0,
@@ -1997,8 +2170,8 @@ const styles = {
   panelBadge: {
     fontSize: 11,
     fontWeight: 600,
-    color: "var(--paper-dim)",
-    border: "1px solid var(--ink-line)",
+    color: "var(--ad-dim)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 999,
     padding: "2px 8px",
   },
@@ -2007,7 +2180,7 @@ const styles = {
     flexShrink: 0,
     background: "none",
     border: "none",
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
     fontSize: 12,
     fontWeight: 600,
     cursor: "pointer",
@@ -2024,11 +2197,11 @@ const styles = {
     gap: 10,
     padding: "8px 10px",
     borderRadius: 10,
-    background: "var(--ink)",
+    background: "var(--ad-sunken)",
     minWidth: 0,
   },
   songRowHighlight: {
-    border: "1px solid var(--dawn)",
+    border: "1px solid var(--ad-accent)",
     background: "rgba(255,180,84,0.08)",
   },
   songArt: {
@@ -2037,7 +2210,7 @@ const styles = {
     borderRadius: 8,
     objectFit: "cover",
     flexShrink: 0,
-    border: "1px solid var(--ink-line)",
+    border: "1px solid var(--ad-line)",
   },
   songTitleRow: {
     display: "flex",
@@ -2061,15 +2234,15 @@ const styles = {
   songWarn: {
     fontSize: 10,
     fontWeight: 700,
-    color: "var(--signal)",
-    border: "1px solid var(--signal)",
+    color: "var(--ad-red)",
+    border: "1px solid var(--ad-red)",
     borderRadius: 4,
     padding: "0 5px",
     flexShrink: 0,
   },
   songMeta: {
     fontSize: 11,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
@@ -2078,8 +2251,8 @@ const styles = {
   rowButton: {
     flexShrink: 0,
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 8,
     padding: "6px 10px",
     fontSize: 12,
@@ -2088,8 +2261,8 @@ const styles = {
   },
   rowApprove: {
     flexShrink: 0,
-    background: "var(--ok)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
     border: "none",
     borderRadius: 8,
     padding: "6px 12px",
@@ -2100,7 +2273,7 @@ const styles = {
   moreButton: {
     background: "none",
     border: "none",
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
     fontSize: 12,
     fontWeight: 600,
     cursor: "pointer",
@@ -2109,7 +2282,7 @@ const styles = {
   },
   emptyNote: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     margin: 0,
     padding: "10px 2px",
     lineHeight: 1.6,
@@ -2124,32 +2297,32 @@ const styles = {
   loginCard: {
     width: 320,
     maxWidth: "90vw",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 16,
     padding: 28,
     textAlign: "center",
   },
   loginTitle: {
-    fontFamily: "var(--font-display)",
+    fontFamily: "var(--ad-mono)",
     fontSize: 20,
     margin: "16px 0 20px",
   },
   loginInput: {
     width: "100%",
-    background: "var(--ink)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 10,
     padding: "12px 14px",
-    color: "var(--paper)",
+    color: "var(--ad-ink)",
     fontSize: 15,
     marginBottom: 12,
     outline: "none",
   },
   primaryButton: {
     width: "100%",
-    background: "var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
     border: "none",
     borderRadius: 10,
     padding: "12px 0",
@@ -2158,7 +2331,7 @@ const styles = {
     cursor: "pointer",
   },
   errorText: {
-    color: "var(--signal)",
+    color: "var(--ad-red)",
     fontSize: 13,
     marginBottom: 10,
   },
@@ -2189,12 +2362,12 @@ const styles = {
     // 알약 테두리가 두세 줄로 늘어납니다. 짧은 라벨이라 줄바꿈할 이유가 없습니다.
     whiteSpace: "nowrap",
     flexShrink: 0,
-    fontFamily: "var(--font-display)",
+    fontFamily: "var(--ad-mono)",
     fontSize: 12,
     fontWeight: 700,
     letterSpacing: "0.14em",
-    color: "var(--signal)",
-    border: "1px solid var(--signal)",
+    color: "var(--ad-accent-deep)",
+    border: "1px solid var(--ad-accent)",
     borderRadius: 999,
     padding: "5px 12px",
   },
@@ -2202,13 +2375,12 @@ const styles = {
     width: 6,
     height: 6,
     borderRadius: "50%",
-    background: "var(--signal)",
-    boxShadow: "0 0 8px var(--signal)",
+    background: "var(--ad-accent)",
   },
   linkButton: {
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--dawn)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-accent)",
     fontSize: 13,
     cursor: "pointer",
     fontWeight: 600,
@@ -2216,9 +2388,9 @@ const styles = {
     padding: "8px 14px",
   },
   linkButtonActive: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "1px solid var(--dawn)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
+    border: "1px solid var(--ad-accent)",
   },
   filterRow: {
     display: "flex",
@@ -2227,9 +2399,9 @@ const styles = {
     marginBottom: 20,
   },
   filterButton: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 999,
     padding: "7px 14px",
     fontSize: 13,
@@ -2240,16 +2412,16 @@ const styles = {
     gap: 6,
   },
   filterButtonActive: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
-    border: "1px solid var(--dawn)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
+    border: "1px solid var(--ad-accent)",
   },
   filterCount: {
     fontSize: 11,
     opacity: 0.8,
   },
   hint: {
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontSize: 14,
     padding: "20px 0",
     lineHeight: 1.6,
@@ -2271,8 +2443,8 @@ const styles = {
     gap: 14,
   },
   card: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: 16,
   },
@@ -2314,13 +2486,13 @@ const styles = {
   },
   sortLabel: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginRight: 2,
   },
   sortButton: {
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 999,
     padding: "5px 12px",
     fontSize: 12,
@@ -2328,30 +2500,30 @@ const styles = {
     cursor: "pointer",
   },
   sortButtonActive: {
-    background: "var(--dawn)",
-    border: "1px solid var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    border: "1px solid var(--ad-accent)",
+    color: "var(--ad-on-accent)",
   },
   countBadge: {
     fontSize: 10,
     fontWeight: 700,
     background: "rgba(255,180,84,0.15)",
-    color: "var(--dawn)",
-    border: "1px solid var(--dawn)",
+    color: "var(--ad-accent)",
+    border: "1px solid var(--ad-accent)",
     borderRadius: 4,
     padding: "1px 6px",
     flexShrink: 0,
   },
   groupHint: {
     fontSize: 11,
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
     marginTop: 6,
   },
   groupNotice: {
     fontSize: 12,
-    color: "var(--paper-dim)",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    color: "var(--ad-dim)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 10,
     padding: "9px 14px",
     margin: "0 0 14px",
@@ -2361,26 +2533,75 @@ const styles = {
     fontSize: 10,
     fontWeight: 700,
     background: "rgba(95,208,167,0.15)",
-    color: "var(--ok)",
+    color: "var(--ad-accent)",
     borderRadius: 4,
     padding: "2px 6px",
   },
   cardArtist: {
     fontSize: 13,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     overflowWrap: "anywhere",
   },
   cardMeta: {
     fontSize: 11,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginTop: 4,
   },
   // 재방송 경고. "확인 필요"(빨강)와 성격이 달라 색을 구분합니다.
   // 빨강은 "부적절할 수 있음", 주황은 "괜찮지만 중복임" — 방송부가 둘을 헷갈리면 안 됩니다.
+  // Gemini 사전심사 배지. 기존 "확인 필요"(메타데이터 기반)와 색을 나눠서
+  // 어느 쪽이 걸렸는지 한눈에 구분되게 합니다.
+  aiBox: {
+    fontSize: 12,
+    lineHeight: 1.5,
+    color: "var(--ad-amber-deep)",
+    background: "var(--ad-amber-soft)",
+    border: "1px solid var(--ad-amber-deep)",
+    borderRadius: 8,
+    padding: "8px 10px",
+    marginTop: 8,
+  },
+  aiBoxBlock: {
+    color: "var(--ad-red-deep)",
+    background: "var(--ad-red-soft)",
+    border: "1px solid var(--ad-red)",
+  },
+  aiCountRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 14,
+    marginBottom: 8,
+  },
+  aiCount: {
+    fontSize: 13,
+    color: "var(--ad-dim)",
+  },
+  aiHint: {
+    fontSize: 12,
+    lineHeight: 1.6,
+    color: "var(--ad-mute)",
+    margin: "0 0 12px",
+  },
+  aiButton: {
+    width: "100%",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
+    border: "none",
+    borderRadius: 10,
+    padding: "11px 0",
+    fontSize: 14,
+    fontWeight: 700,
+    cursor: "pointer",
+  },
+  aiResult: {
+    fontSize: 12,
+    lineHeight: 1.6,
+    margin: "10px 0 0",
+  },
   rebroadcastBox: {
     background: "rgba(255,180,84,0.12)",
-    border: "1px solid var(--dawn)",
-    color: "var(--dawn)",
+    border: "1px solid var(--ad-accent)",
+    color: "var(--ad-accent)",
     borderRadius: 8,
     padding: "8px 12px",
     fontSize: 12,
@@ -2392,13 +2613,13 @@ const styles = {
     fontSize: 11,
     fontWeight: 400,
     lineHeight: 1.6,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
   },
   rowGhostButton: {
     flexShrink: 0,
     background: "transparent",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 7,
     padding: "5px 10px",
     fontSize: 12,
@@ -2406,8 +2627,8 @@ const styles = {
   },
   warningBox: {
     background: "rgba(255,90,78,0.12)",
-    border: "1px solid var(--signal)",
-    color: "var(--signal)",
+    border: "1px solid var(--ad-red)",
+    color: "var(--ad-red)",
     borderRadius: 8,
     padding: "8px 12px",
     fontSize: 12,
@@ -2419,7 +2640,7 @@ const styles = {
   },
   noPreview: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginBottom: 12,
   },
   actionRow: {
@@ -2428,8 +2649,8 @@ const styles = {
     marginBottom: 8,
   },
   approveButton: {
-    background: "var(--ok)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
     border: "none",
     borderRadius: 8,
     padding: "9px 16px",
@@ -2439,8 +2660,8 @@ const styles = {
   },
   rejectButton: {
     background: "none",
-    color: "var(--signal)",
-    border: "1px solid var(--signal)",
+    color: "var(--ad-red)",
+    border: "1px solid var(--ad-red)",
     borderRadius: 8,
     padding: "9px 16px",
     fontSize: 13,
@@ -2460,20 +2681,20 @@ const styles = {
   },
   presetButton: {
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 999,
     padding: "5px 11px",
     fontSize: 12,
     cursor: "pointer",
   },
   presetButtonActive: {
-    border: "1px solid var(--signal)",
-    color: "var(--signal)",
+    border: "1px solid var(--ad-red)",
+    color: "var(--ad-red)",
   },
   rejectHint: {
     fontSize: 11,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     margin: "0 0 8px",
   },
   scheduleRow: {
@@ -2484,17 +2705,17 @@ const styles = {
   },
   smallInput: {
     flex: 1,
-    background: "var(--ink)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 8,
     padding: "9px 12px",
-    color: "var(--paper)",
+    color: "var(--ad-ink)",
     fontSize: 13,
     outline: "none",
   },
   scheduleButton: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
     border: "none",
     borderRadius: 8,
     padding: "9px 14px",
@@ -2504,8 +2725,8 @@ const styles = {
   },
   playedButton: {
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 8,
     padding: "9px 14px",
     fontSize: 13,
@@ -2514,14 +2735,14 @@ const styles = {
   },
   decidedTag: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontWeight: 600,
     padding: "8px 0 0",
   },
   deleteRow: {
     marginTop: 10,
     paddingTop: 10,
-    borderTop: "1px solid var(--ink-line)",
+    borderTop: "1px solid var(--ad-line)",
     display: "flex",
     alignItems: "center",
     gap: 8,
@@ -2530,7 +2751,7 @@ const styles = {
   deleteLinkButton: {
     background: "none",
     border: "none",
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontSize: 12,
     cursor: "pointer",
     textDecoration: "underline",
@@ -2538,10 +2759,10 @@ const styles = {
   },
   deleteConfirmText: {
     fontSize: 12,
-    color: "var(--signal)",
+    color: "var(--ad-red)",
   },
   deleteConfirmButton: {
-    background: "var(--signal)",
+    background: "var(--ad-red)",
     color: "white",
     border: "none",
     borderRadius: 8,
@@ -2554,8 +2775,8 @@ const styles = {
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 10,
     padding: "10px 14px",
     fontSize: 14,
@@ -2567,13 +2788,13 @@ const styles = {
     marginBottom: 16,
   },
   calendarTitle: {
-    fontFamily: "var(--font-display)",
+    fontFamily: "var(--ad-mono)",
     fontSize: 16,
     fontWeight: 700,
   },
   calendarHint: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     lineHeight: 1.6,
     margin: "0 0 12px",
   },
@@ -2585,14 +2806,14 @@ const styles = {
   calendarWeekday: {
     textAlign: "center",
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontWeight: 600,
     padding: "6px 0",
   },
   calendarCellEmpty: {},
   calendarCell: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 10,
     padding: 7,
     cursor: "pointer",
@@ -2605,12 +2826,40 @@ const styles = {
     gap: 3,
   },
   calendarCellToday: {
-    border: "1px solid var(--dawn)",
+    border: "1px solid var(--ad-accent)",
     background: "rgba(255,180,84,0.08)",
   },
   // 지난 날짜인데 완료 처리가 남아 있는 칸. 눈에 띄어야 밀린 게 쌓이지 않습니다.
   calendarCellOverdue: {
-    border: "1px solid var(--signal)",
+    border: "1px solid var(--ad-red)",
+  },
+  // 방학·공휴일 등 방송이 없는 날. 배정을 막지는 않되(보충 방송 등 예외가 있을 수 있음)
+  // 한눈에 "여긴 안 나간다"가 보이도록 바탕을 죽이고 사선을 깝니다.
+  calendarCellClosed: {
+    background:
+      "repeating-linear-gradient(135deg, var(--ad-bg) 0 6px, var(--ad-sunken) 6px 12px)",
+    color: "var(--ad-faint)",
+  },
+  calendarClosedTag: {
+    fontSize: 10,
+    lineHeight: 1.3,
+    color: "var(--ad-mute)",
+    marginTop: 2,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  calendarCautionTag: {
+    fontSize: 10,
+    lineHeight: 1.3,
+    color: "var(--ad-amber-deep)",
+    background: "var(--ad-amber-soft)",
+    borderRadius: 4,
+    padding: "1px 4px",
+    marginTop: 2,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
   },
   calendarCellPast: {
     opacity: 0.62,
@@ -2624,23 +2873,23 @@ const styles = {
   calendarDayNum: {
     fontSize: 13,
     fontWeight: 600,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
   },
   calendarDayNumToday: {
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
   },
   calendarDayCount: {
     fontSize: 10,
     fontWeight: 700,
-    color: "var(--paper-dim)",
-    border: "1px solid var(--ink-line)",
+    color: "var(--ad-dim)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 999,
     padding: "0 5px",
   },
   calendarSongTag: {
     fontSize: 11,
     background: "rgba(255,180,84,0.15)",
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
     borderRadius: 5,
     padding: "2px 5px",
     overflow: "hidden",
@@ -2658,22 +2907,22 @@ const styles = {
     width: 7,
     height: 7,
     borderRadius: "50%",
-    background: "var(--dawn)",
+    background: "var(--ad-accent)",
   },
   // 방송이 끝난 곡은 채우지 않고 테두리만 남깁니다 — 색만으로 구분하지 않기 위한 것.
   calendarDotPlayed: {
     background: "transparent",
-    border: "1px solid var(--paper-dim)",
+    border: "1px solid var(--ad-dim)",
   },
   calendarMoreTag: {
     fontSize: 10,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     padding: "0 5px",
   },
   calendarDoneButton: {
     // marginTop:auto로 칸 아래쪽에 붙습니다. 절대배치를 쓰면 곡이 많은 칸에서 태그 위에 겹칩니다.
     marginTop: "auto",
-    background: "var(--signal)",
+    background: "var(--ad-red)",
     color: "white",
     border: "none",
     borderRadius: 6,
@@ -2684,8 +2933,8 @@ const styles = {
     width: "100%",
   },
   calendarDoneButtonToday: {
-    background: "var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
   },
   modalOverlay: {
     position: "fixed",
@@ -2698,8 +2947,8 @@ const styles = {
     padding: 16,
   },
   modalBox: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: 20,
     width: 520,
@@ -2724,8 +2973,8 @@ const styles = {
     marginLeft: "auto",
     flexShrink: 0,
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--paper-dim)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
     borderRadius: 8,
     padding: "6px 12px",
     fontSize: 12,
@@ -2736,7 +2985,7 @@ const styles = {
     fontSize: 11,
     fontWeight: 700,
     letterSpacing: "0.08em",
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     margin: "18px 0 6px",
   },
   modalList: {
@@ -2750,8 +2999,8 @@ const styles = {
     width: "100%",
     marginTop: 10,
     background: "none",
-    border: "1px solid var(--dawn)",
-    color: "var(--dawn)",
+    border: "1px solid var(--ad-accent)",
+    color: "var(--ad-accent)",
     borderRadius: 8,
     padding: "10px 0",
     fontSize: 13,
@@ -2764,14 +3013,14 @@ const styles = {
     alignItems: "center",
     fontSize: 13,
     padding: "9px 0",
-    borderBottom: "1px solid var(--ink-line)",
+    borderBottom: "1px solid var(--ad-line)",
     gap: 10,
     minWidth: 0,
   },
   dangerWarning: {
     background: "rgba(255,90,78,0.1)",
-    border: "1px solid var(--signal)",
-    color: "var(--signal)",
+    border: "1px solid var(--ad-red)",
+    color: "var(--ad-red)",
     borderRadius: 10,
     padding: "12px 16px",
     fontSize: 13,
@@ -2784,8 +3033,8 @@ const styles = {
     gap: 12,
   },
   dangerOptionCard: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 12,
     padding: 16,
   },
@@ -2799,33 +3048,33 @@ const styles = {
   },
   dangerConfirmText: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     marginBottom: 8,
   },
   manualForm: {
     display: "flex",
     flexDirection: "column",
     gap: 6,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: 20,
   },
   manualLabel: {
     fontSize: 12,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     fontWeight: 600,
     marginTop: 8,
   },
   requiredMark: {
-    color: "var(--signal)",
+    color: "var(--ad-red)",
   },
   manualInput: {
-    background: "var(--ink)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 8,
     padding: "10px 12px",
-    color: "var(--paper)",
+    color: "var(--ad-ink)",
     fontSize: 14,
     outline: "none",
   },
@@ -2838,16 +3087,16 @@ const styles = {
   },
   queueSummary: {
     fontSize: 13,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
     lineHeight: 1.6,
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 10,
     padding: "11px 14px",
   },
   queueDay: {
-    background: "var(--ink-soft)",
-    border: "1px solid var(--ink-line)",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 14,
     padding: 16,
     minWidth: 0,
@@ -2864,11 +3113,28 @@ const styles = {
     fontSize: 14,
     fontWeight: 700,
   },
+  queueDayClosed: {
+    fontSize: 11,
+    fontWeight: 700,
+    color: "var(--ad-red-deep)",
+    background: "var(--ad-red-soft)",
+    border: "1px solid var(--ad-red)",
+    borderRadius: 999,
+    padding: "2px 8px",
+  },
+  queueDayCaution: {
+    fontSize: 11,
+    fontWeight: 700,
+    color: "var(--ad-amber-deep)",
+    background: "var(--ad-amber-soft)",
+    borderRadius: 999,
+    padding: "2px 8px",
+  },
   queueDayBadge: {
     fontSize: 11,
     fontWeight: 700,
-    color: "var(--ink)",
-    background: "var(--dawn)",
+    color: "var(--ad-on-accent)",
+    background: "var(--ad-accent)",
     borderRadius: 999,
     padding: "2px 9px",
     flexShrink: 0,
@@ -2876,8 +3142,8 @@ const styles = {
   queueDayCount: {
     fontSize: 11,
     fontWeight: 600,
-    color: "var(--paper-dim)",
-    border: "1px solid var(--ink-line)",
+    color: "var(--ad-dim)",
+    border: "1px solid var(--ad-line)",
     borderRadius: 999,
     padding: "2px 8px",
     flexShrink: 0,
@@ -2886,8 +3152,8 @@ const styles = {
     marginLeft: "auto",
     flexShrink: 0,
     background: "none",
-    border: "1px solid var(--ink-line)",
-    color: "var(--dawn)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-accent)",
     borderRadius: 8,
     padding: "6px 12px",
     fontSize: 12,
@@ -2908,7 +3174,7 @@ const styles = {
     gap: 10,
     padding: "8px 10px",
     borderRadius: 10,
-    background: "var(--ink)",
+    background: "var(--ad-sunken)",
     minWidth: 0,
   },
   queueRowMain: {
@@ -2925,7 +3191,7 @@ const styles = {
     textAlign: "center",
     fontSize: 12,
     fontWeight: 700,
-    color: "var(--dawn)",
+    color: "var(--ad-accent)",
   },
   queueTitle: {
     fontSize: 13,
@@ -2949,6 +3215,6 @@ const styles = {
   queueOverdueDate: {
     fontSize: 12,
     fontWeight: 600,
-    color: "var(--paper-dim)",
+    color: "var(--ad-dim)",
   },
 };

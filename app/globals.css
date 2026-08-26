@@ -363,3 +363,85 @@ body:has(.st-root) {
 @media (min-width: 768px) {
   .st-toastwrap { bottom: 28px; }
 }
+
+/* ============================================================================
+   방송부 화면 (/admin) — 학생 화면과 같은 디자인 언어
+   ----------------------------------------------------------------------------
+   원래 방송부 화면만 어두운 테마였는데, 두 화면을 오가면 같은 서비스로 안 보여서
+   학생 화면의 밝은 슬레이트 팔레트로 맞췄습니다.
+
+   토큰 이름을 --st-*로 직접 쓰지 않고 --ad-*로 한 겹 두는 이유:
+   두 화면은 정보 밀도가 다릅니다(방송부는 표·달력 위주라 구분선이 더 자주 필요).
+   나중에 한쪽만 조정할 때 이 매핑만 갈아끼우면 되고, 색을 고르는 기준은 한 곳에 남습니다.
+   ============================================================================ */
+
+.ad-root {
+  --ad-bg: #f1f4f7;
+  --ad-surface: #fff;
+  /* 예전 어두운 테마에서 "한 단 들어간 면"(입력칸·달력 빈칸)이던 자리 */
+  --ad-sunken: #fafcfd;
+  --ad-line: #e3e8ed;
+  --ad-line-strong: #d3dae1;
+  --ad-ink: #171c22;
+  --ad-ink-2: #3b4753;
+  --ad-dim: #5c6874;
+  --ad-mute: #8b97a3;
+  --ad-faint: #b3bdc7;
+
+  /* 학생 화면과 같은 원칙: 시그널은 초록 하나. 액션·승인·ON AIR 모두 이 색입니다. */
+  --ad-accent: oklch(0.62 0.16 145);
+  --ad-accent-deep: oklch(0.45 0.14 145);
+  --ad-accent-soft: oklch(0.96 0.03 145);
+  --ad-on-accent: #fff;
+  --ad-red: oklch(0.58 0.16 25);
+  --ad-red-deep: oklch(0.5 0.15 25);
+  --ad-red-soft: oklch(0.96 0.03 25);
+  --ad-amber-deep: oklch(0.48 0.13 85);
+  --ad-amber-soft: oklch(0.96 0.04 85);
+
+  --ad-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
+  --ad-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, SFMono-Regular, monospace;
+  --ad-serif: Newsreader, "Gowun Batang", serif;
+
+  min-height: 100vh;
+  background: var(--ad-bg);
+  color: var(--ad-ink);
+  font-family: var(--ad-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 스크롤을 끝까지 당겼을 때 뒤에서 어두운 body가 비치지 않도록. */
+body:has(.ad-root) {
+  background: #f1f4f7;
+}
+
+.ad-root input,
+.ad-root button,
+.ad-root textarea,
+.ad-root select {
+  font: inherit;
+  color: inherit;
+}
+
+/* 전역 규칙(:root의 어두운 테마 기준)이 밝은 화면에 그대로 새는 것들을 되돌립니다. */
+.ad-root input:focus {
+  border-color: var(--ad-accent);
+}
+
+.ad-root :focus-visible {
+  outline: 2px solid var(--ad-accent);
+  outline-offset: 2px;
+}
+
+.ad-root ::selection {
+  background: var(--ad-accent-soft);
+  color: var(--ad-ink);
+}
+
+.ad-root * {
+  scrollbar-color: var(--ad-line-strong) transparent;
+}
+
+.ad-root .onair-card:hover {
+  border-color: var(--ad-line-strong);
+}

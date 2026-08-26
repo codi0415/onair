@@ -43,14 +43,9 @@ const MAX_QUERY_LENGTH = 100; // app/api/search/route.js와 동일
 const MAX_SONG_TEXT_LENGTH = 200; // app/api/requests/route.js와 동일
 const PAGE_SIZE = 10; // 검색 결과를 한 번에 보여주는 개수 ("더보기"로 이만큼씩 추가)
 
-// --- 한시적 공지 ---
-// 주 3곡 전환을 알리는 안내입니다. 접속하면 먼저 뜨고, 확인을 눌러야 뒤 화면이 보입니다.
-// 아래 날짜(KST)까지만 뜨고 그 뒤에는 코드를 지우지 않아도 저절로 사라집니다.
-const NOTICE_LAST_DAY_KST = "2026-08-25"; // 이 날까지 표시 (8/24~8/25 이틀)
-const NOTICE_STORAGE_KEY = "onair_notice_ack_v1";
-const NOTICE_BODY =
-  "여러분들의 열렬한 신청으로 현재 신청곡이 너무 가득차 당분간 1주일당 3곡으로 전환될 예정입니다";
-const NOTICE_SIGN = "-병석쌤-";
+// 공지 문구와 표시 기간은 더 이상 화면이 정하지 않습니다.
+// 무엇을 띄울지는 서버(/api/notice)가 "이 학생이 아직 확인 안 한 공지"로 골라 줍니다.
+// 문구는 lib/notice.js에 있습니다.
 
 // 앨범아트가 없는 곡(직접 등록곡 등)을 곡명 첫 글자 타일로 대신할 때 쓰는 색.
 // 빈 회색 네모가 줄지어 있으면 어느 카드가 어느 곡인지 눈으로 구분이 안 됩니다.
@@ -123,8 +118,9 @@ export default function StudentPage() {
   // 로그인하지 않고 방송 예정곡만 보러 들어온 경우. 시안에는 없는 상태지만,
   // 지금까지 로그인 없이 볼 수 있던 화면을 이번 개편으로 잠가버리지 않기 위해 남겼습니다.
   const [guest, setGuest] = useState(false);
-  // 서버 렌더 결과와 어긋나지 않도록 false로 시작해서 마운트 후에 정합니다.
-  const [showNotice, setShowNotice] = useState(false);
+  // 아직 확인하지 않은 공지. null이면 띄울 게 없다는 뜻입니다.
+  // 서버 렌더 결과와 어긋나지 않도록 null로 시작해서 로그인 후에 받아옵니다.
+  const [notice, setNotice] = useState(null);
 
   // 세 화면이 같은 숫자를 보여주므로(탭 옆 개수, 헤더 잔여 알약, 레일 카드)
   // 데이터를 탭 안이 아니라 여기서 한 번만 받습니다.
@@ -157,19 +153,37 @@ export default function StudentPage() {
     }
   }, []);
 
+  // 로그인한 뒤에 물어봅니다. 누가 봤는지 학번으로 세야 "한 사람당 한 번"이 지켜집니다.
+  // 로그인 전(둘러보기 포함)에는 서버가 항상 null을 주므로 공지가 뜨지 않습니다.
   useEffect(() => {
-    // 공지 기간이 지났으면 확인 여부와 상관없이 띄우지 않습니다.
-    const today = kstDateKey();
-    if (today <= NOTICE_LAST_DAY_KST) {
-      // 하루에 한 번만 띄웁니다. 매번 띄우면 곡 하나 신청하는 데 계속 걸리적거리고,
-      // 확인을 영구 저장하면 첫날 본 학생이 둘째 날에는 못 보게 됩니다.
-      if (window.localStorage.getItem(NOTICE_STORAGE_KEY) !== today) setShowNotice(true);
+    if (session?.authenticated !== true) {
+      setNotice(null);
+      return;
     }
-  }, []);
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/notice", { credentials: "same-origin" });
+        const data = await res.json();
+        if (alive) setNotice(data.notice || null);
+      } catch {
+        // 공지를 못 받아온 것 때문에 신청 자체를 막을 이유는 없습니다.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [session?.authenticated]);
 
-  function dismissNotice() {
-    window.localStorage.setItem(NOTICE_STORAGE_KEY, kstDateKey());
-    setShowNotice(false);
+  async function dismissNotice() {
+    // 먼저 닫습니다. 기록이 늦거나 실패해도 화면이 멈춰 있으면 안 됩니다.
+    // 기록에 실패하면 다음 접속 때 한 번 더 뜨는데, "꼭 한 번은 본다"는 목적에는 어긋나지 않습니다.
+    setNotice(null);
+    try {
+      await fetch("/api/notice", { method: "POST", credentials: "same-origin" });
+    } catch {
+      /* 다음 접속 때 다시 뜹니다 */
+    }
   }
 
   useEffect(() => {
@@ -266,7 +280,6 @@ export default function StudentPage() {
   if (!authed && !guest) {
     return (
       <div className="st-root">
-        {showNotice && <NoticeModal onConfirm={dismissNotice} />}
         <LoginScreen
           config={authConfig}
           onLoggedIn={refreshSession}
@@ -300,7 +313,7 @@ export default function StudentPage() {
 
   return (
     <div className="st-root">
-      {showNotice && <NoticeModal onConfirm={dismissNotice} />}
+      {notice && <NoticeModal notice={notice} onConfirm={dismissNotice} />}
 
       <div className="st-shell">
         <Rail
@@ -440,13 +453,13 @@ export default function StudentPage() {
 
 // 확인을 누르기 전에는 뒤쪽 화면을 가립니다. 신청 전에 반드시 한 번 읽게 하려는 공지라
 // 바깥을 눌러서 닫는 동작은 일부러 넣지 않았습니다.
-function NoticeModal({ onConfirm }) {
+function NoticeModal({ notice, onConfirm }) {
   return (
     <div style={styles.noticeOverlay} role="dialog" aria-modal="true" aria-label="공지">
       <div style={styles.noticeCard}>
         <div style={styles.noticeBadge}>공지</div>
-        <p style={styles.noticeBody}>{NOTICE_BODY}</p>
-        <p style={styles.noticeSign}>{NOTICE_SIGN}</p>
+        <p style={styles.noticeBody}>{notice.body}</p>
+        {notice.sign && <p style={styles.noticeSign}>{notice.sign}</p>}
         <button style={styles.noticeButton} onClick={onConfirm} autoFocus>
           확인
         </button>
