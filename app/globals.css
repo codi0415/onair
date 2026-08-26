@@ -146,6 +146,19 @@ input:focus {
   --st-amber-deep: oklch(0.48 0.13 85);
   --st-amber-soft: oklch(0.96 0.04 85);
 
+  /* 미리듣기 플레이어. 학생 화면과 방송부 화면이 같은 컨트롤을 쓰므로,
+     각 테마가 자기 토큰으로 한 번씩 매핑해 둡니다. AudioPreview는 --pl-* 만 봅니다. */
+  --pl-btn-bg: var(--st-surface);
+  --pl-btn-border: var(--st-line-3);
+  --pl-btn-fg: var(--st-ink-2);
+  --pl-btn-on: var(--st-green);
+  --pl-track: var(--st-rule);
+  --pl-fill: var(--st-green);
+  --pl-time: var(--st-faint);
+  --pl-mono: var(--st-mono);
+  --pl-frame-bg: var(--st-field);
+  --pl-frame-border: var(--st-line);
+
   --st-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
   /* IBM Plex Mono에는 한글이 없습니다. 두 번째로 Plex Sans KR을 두어야
      "이번 주 남은 신청" 같은 한글 라벨이 제멋대로인 시스템 폰트로 떨어지지 않습니다.
@@ -398,6 +411,18 @@ body:has(.st-root) {
   --ad-red-soft: oklch(0.96 0.03 25);
   --ad-amber-deep: oklch(0.48 0.13 85);
   --ad-amber-soft: oklch(0.96 0.04 85);
+
+  /* 미리듣기 플레이어 (--pl-* 설명은 .st-root 쪽 참고) */
+  --pl-btn-bg: var(--ad-surface);
+  --pl-btn-border: var(--ad-line-strong);
+  --pl-btn-fg: var(--ad-ink-2);
+  --pl-btn-on: var(--ad-accent);
+  --pl-track: var(--ad-line);
+  --pl-fill: var(--ad-accent);
+  --pl-time: var(--ad-faint);
+  --pl-mono: var(--ad-mono);
+  --pl-frame-bg: var(--ad-sunken);
+  --pl-frame-border: var(--ad-line);
 
   --ad-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
   --ad-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, SFMono-Regular, monospace;

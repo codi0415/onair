@@ -17,9 +17,14 @@ export const maxDuration = 60;
 const NO_STORE = { "Cache-Control": "no-store, private, max-age=0" };
 
 // 한 번 누를 때 최대 몇 곡까지 심사할지.
-// 서버리스 실행 시간(60초) 안에 끝나야 하고, 한 번에 다 태우면 무료 한도를 한 번에 씁니다.
-// 남은 곡은 버튼을 다시 누르면 이어서 처리됩니다.
-const MAX_PER_RUN = 100;
+// 곡마다 검색이 돌아 예전(제목만 보고 20곡 묶음)보다 훨씬 느립니다.
+// 실행 시간에 잘려 결과를 통째로 잃지 않도록 아래 DEADLINE_MS로 한 번 더 막고,
+// 남은 곡은 버튼을 다시 누르면 그대로 이어서 처리됩니다.
+const MAX_PER_RUN = 60;
+
+// maxDuration(60초)보다 넉넉히 앞에서 멈춥니다.
+// 진행 중이던 호출이 끝나고 저장까지 마칠 시간을 남겨 둬야 합니다.
+const DEADLINE_MS = 45000;
 
 // 아직 심사 안 된 곡이 몇 곡인지 알려줍니다. 버튼에 숫자를 띄우는 용도.
 export async function GET(request) {
@@ -35,7 +40,7 @@ export async function GET(request) {
   // 화면에서 곡 키로 바로 찾아 쓰는 편이 곡마다 따로 묻는 것보다 훨씬 쌉니다.
   const { data: rows } = await supabaseAdmin
     .from("song_screenings")
-    .select("song_key, verdict, reason");
+    .select("song_key, verdict, reason, sources, grounded");
 
   const counts = { ok: 0, warn: 0, block: 0 };
   for (const r of rows || []) if (counts[r.verdict] !== undefined) counts[r.verdict] += 1;
@@ -85,7 +90,9 @@ export async function POST(request) {
     );
   }
 
-  const { verdicts, errors, calls, tokens, rateLimited } = await screenSongs(batch);
+  const { verdicts, errors, calls, tokens, rateLimited, stoppedEarly } = await screenSongs(batch, {
+    deadline: Date.now() + DEADLINE_MS,
+  });
 
   if (verdicts.length) {
     const model = geminiModel();
@@ -96,6 +103,11 @@ export async function POST(request) {
         artist: v.artist,
         verdict: v.verdict,
         reason: v.reason || null,
+        // 무엇을 보고 판단했는지. 근거를 열어볼 수 없으면 방송부에게는
+        // 여전히 "AI가 그냥 찍은 값"이라 판정과 함께 남깁니다.
+        sources: v.sources?.length ? v.sources : null,
+        search_queries: v.queries?.length ? v.queries : null,
+        grounded: true,
         model,
         screened_at: new Date().toISOString(),
       })),
@@ -117,6 +129,8 @@ export async function POST(request) {
       calls,
       tokens,
       rateLimited,
+      // 시간이 모자라 도중에 멈췄다는 뜻. 화면이 "다시 누르세요"를 안내할 수 있게 올립니다.
+      stoppedEarly,
       errors,
       flagged: verdicts.filter((v) => v.verdict !== "ok").length,
     },
@@ -146,14 +160,19 @@ async function collectUnscreened() {
 
   const { data: done, error: doneError } = await supabaseAdmin
     .from("song_screenings")
-    .select("song_key");
+    .select("song_key, grounded");
 
   if (doneError) {
     console.error("사전심사 기록 조회 실패:", doneError.message);
     return { error: "사전심사 기록을 읽지 못했습니다.", songs: [] };
   }
 
-  for (const row of done || []) unique.delete(row.song_key);
+  // 검색으로 확인한 판정만 "끝난 것"으로 봅니다.
+  // 예전의 추측 판정(grounded = false)은 다시 심사 대상에 넣습니다 —
+  // 그걸 그대로 두면 화면에 뜨는 사유가 계속 근거 없는 값으로 남습니다.
+  for (const row of done || []) {
+    if (row.grounded) unique.delete(row.song_key);
+  }
 
   return { songs: [...unique.values()], error: null };
 }

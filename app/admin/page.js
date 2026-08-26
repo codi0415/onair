@@ -258,7 +258,12 @@ function Dashboard({ onAuthFail }) {
       const data = await adminFetch("/api/admin/screen");
       const map = new Map();
       for (const row of data.screenings || []) {
-        map.set(row.song_key, { verdict: row.verdict, reason: row.reason });
+        map.set(row.song_key, {
+          verdict: row.verdict,
+          reason: row.reason,
+          sources: row.sources || [],
+          grounded: Boolean(row.grounded),
+        });
       }
       setScreening({ ...data, map });
     } catch {
@@ -277,7 +282,15 @@ function Dashboard({ onAuthFail }) {
       setScreenMessage({
         type: d.ok ? "ok" : "error",
         text: d.ok
-          ? `연결 정상 · 모델 ${d.model} · 응답 ${JSON.stringify(d.results)}`
+          ? [
+              `연결 정상 · 모델 ${d.model}`,
+              // 검색 쿼리가 비어 있으면 도구가 안 켜진 것입니다.
+              // 이게 없으면 "판정은 나왔는데 사실 추측이었다"를 알아챌 방법이 없습니다.
+              d.queries?.length
+                ? `검색 실행됨: ${d.queries.slice(0, 3).join(" / ")}`
+                : "⚠ 검색이 실행되지 않았습니다 — 판정이 추측일 수 있습니다",
+              `응답 ${JSON.stringify(d.results)}`,
+            ].join(" · ")
           : `모델 ${d.model || "?"} · ${d.error || d.reason || "알 수 없는 실패"}`,
       });
     } catch (err) {
@@ -296,6 +309,8 @@ function Dashboard({ onAuthFail }) {
       if (out.flagged) parts.push(`확인 필요 ${out.flagged}곡`);
       if (out.remaining) parts.push(`남은 곡 ${out.remaining}곡`);
       if (out.rateLimited) parts.push("무료 한도에 걸려 중단됨 — 잠시 후 다시 눌러 주세요");
+      // 곡마다 검색이 돌아 한 번에 다 못 끝냅니다. 멈춘 게 오류가 아니라는 걸 분명히 합니다.
+      else if (out.stoppedEarly) parts.push("시간이 다 되어 여기까지 — 버튼을 다시 눌러 이어서 하세요");
       if (out.errors?.length) parts.push(out.errors[0]);
       setScreenMessage({ type: out.errors?.length ? "error" : "ok", text: parts.join(" · ") });
       await loadScreening();
@@ -588,6 +603,16 @@ function localDateKey(date) {
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 
+// 출처 링크에 제목이 없을 때 대신 보여줄 도메인.
+// 전체 URL을 그대로 뿌리면 한 줄을 다 잡아먹습니다.
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "출처";
+  }
+}
+
 /**
  * 같은 곡을 여러 명이 신청했으면 방송 완료·배정 취소는 그 신청 전부에 적용돼야 합니다.
  * 화면에는 dedupeBySong으로 대표 한 건만 보이므로, 대표 건으로부터 나머지 id를 되찾습니다.
@@ -810,7 +835,9 @@ function DashboardOverview({
                 {screening.unscreened > 0
                   ? `아직 심사하지 않은 곡 ${screening.unscreened}곡이 있습니다.`
                   : "모든 신청곡이 심사되었습니다."}{" "}
-                곡마다 한 번만 부르므로 같은 곡이 여러 번 신청돼도 추가 비용이 없습니다.
+                곡마다 <b>실제로 검색해서</b> 가사와 곡 정보를 확인한 뒤 판정합니다.
+                한 곡은 한 번만 심사하므로 같은 곡이 여러 번 신청돼도 추가 비용이 없지만,
+                검색이 끼는 만큼 느려서 한 번에 다 끝나지 않습니다 — 남으면 버튼을 다시 눌러 주세요.
               </p>
               <button
                 style={styles.aiButton}
@@ -1187,8 +1214,29 @@ function RequestCard({
           {aiFlag.verdict === "block" ? "AI 판정: 부적절" : "AI 판정: 확인 권장"}
           {aiFlag.reason ? ` — ${aiFlag.reason}` : ""}
           <div style={styles.rebroadcastHint}>
-            제목·아티스트만 보고 낸 예측이라 틀릴 수 있습니다. 직접 들어 보고 정해 주세요.
+            {aiFlag.grounded
+              ? "검색으로 곡을 찾아본 뒤 낸 판정입니다. 그래도 최종 결정은 직접 들어 보고 해 주세요."
+              : "제목·아티스트만 보고 낸 예측이라 틀릴 수 있습니다. 직접 들어 보고 정해 주세요."}
           </div>
+          {/* 무엇을 보고 판단했는지. 근거를 열어볼 수 없으면 방송부 입장에서는
+              여전히 "AI가 그냥 찍은 값"이라, 출처를 판정 바로 밑에 둡니다. */}
+          {aiFlag.sources?.length > 0 && (
+            <div style={styles.aiSourceRow}>
+              <span style={styles.aiSourceLabel}>참고한 자료</span>
+              {aiFlag.sources.slice(0, 3).map((srcItem, i) => (
+                <a
+                  key={srcItem.url || i}
+                  href={srcItem.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={styles.aiSourceLink}
+                  title={srcItem.url}
+                >
+                  {srcItem.title || hostOf(srcItem.url)}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1200,7 +1248,7 @@ function RequestCard({
 
       {r.preview_url ? (
         <div style={styles.previewWrap}>
-          <AudioPreview src={r.preview_url} />
+          <AudioPreview src={r.preview_url} variant="light" framed />
         </div>
       ) : (
         <p style={styles.noPreview}>
@@ -2612,6 +2660,33 @@ const styles = {
     padding: "8px 10px",
     marginTop: 8,
   },
+  aiSourceRow: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+    paddingTop: 8,
+    borderTop: "1px solid currentColor",
+    // 위 경고 문구와 같은 색을 쓰되 구분선은 흐리게. 근거는 보조 정보입니다.
+    opacity: 0.85,
+  },
+  aiSourceLabel: {
+    fontFamily: "var(--ad-mono)",
+    fontSize: 10,
+    letterSpacing: "0.08em",
+    opacity: 0.75,
+  },
+  aiSourceLink: {
+    fontSize: 11.5,
+    color: "inherit",
+    textDecoration: "underline",
+    textUnderlineOffset: 2,
+    maxWidth: 220,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   aiBoxBlock: {
     color: "var(--ad-red-deep)",
     background: "var(--ad-red-soft)",
@@ -2702,7 +2777,10 @@ const styles = {
     fontWeight: 600,
   },
   previewWrap: {
-    marginBottom: 12,
+    // 위쪽 경고 박스(재방송·AI 판정·확인 필요)와 붙어 보이지 않도록 한 칸 띄웁니다.
+    // 경고끼리는 8px로 붙여 한 덩어리로 읽히게 두고, 플레이어는 성격이 달라 더 벌립니다.
+    marginTop: 16,
+    marginBottom: 16,
   },
   noPreview: {
     fontSize: 12,

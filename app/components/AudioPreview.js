@@ -19,10 +19,16 @@ function formatTime(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-// variant="light"는 학생 화면(밝은 슬레이트 테마)용입니다.
+// variant="light"는 밝은 테마(학생 화면 / 방송부 화면)용입니다.
 // 재생/탐색 로직은 그대로 두고 색과 치수만 갈아끼웁니다 —
 // 로직을 복사해 두 벌로 만들면 한쪽만 고쳐지는 일이 반드시 생깁니다.
-export default function AudioPreview({ src, compact = false, variant = "dark" }) {
+//
+// 색은 --pl-* 토큰만 봅니다(globals.css). 학생 화면과 방송부 화면이
+// 각자 자기 팔레트로 그 토큰을 채우므로, 여기에는 어느 화면인지 안 적혀 있습니다.
+//
+// framed: 알약 테두리를 두를지. 학생 화면은 카드 안에 컨트롤 줄만 놓이는 디자인이라
+// 기본은 테두리 없음이고, 방송부 화면은 카드가 넓고 요소가 많아 테두리로 묶어 줍니다.
+export default function AudioPreview({ src, compact = false, variant = "dark", framed = false }) {
   const light = variant === "light";
   const audioRef = useRef(null);
   const trackRef = useRef(null);
@@ -122,6 +128,7 @@ export default function AudioPreview({ src, compact = false, variant = "dark" })
         ...styles.wrap,
         ...(compact ? styles.wrapCompact : {}),
         ...(light ? styles.wrapLight : {}),
+        ...(light && framed ? styles.wrapLightFramed : {}),
       }}
     >
       <audio
@@ -188,7 +195,9 @@ export default function AudioPreview({ src, compact = false, variant = "dark" })
       </div>
 
       <span style={{ ...styles.time, ...(light ? styles.timeLight : {}) }}>
-        {light ? (
+        {/* 학생 화면은 시안대로 남은 시간 하나만. 방송부 화면은 가사를 확인하려고
+            앞뒤로 넘겨 가며 듣는 자리라 "지금 어디"가 필요해서 경과/전체를 같이 둡니다. */}
+        {light && !framed ? (
           formatTime(duration ? duration - current : 0)
         ) : (
           <>
@@ -232,7 +241,7 @@ const styles = {
     padding: "5px 12px 5px 5px",
     gap: 8,
   },
-  // 밝은 테마에서는 플레이어를 알약 상자에 담지 않습니다.
+  // 밝은 테마의 기본값은 "상자 없음"입니다.
   // 카드 안에 컨트롤 줄이 그대로 놓여야 곡 정보가 계속 주인공으로 남습니다.
   wrapLight: {
     background: "transparent",
@@ -240,6 +249,15 @@ const styles = {
     borderRadius: 0,
     padding: 0,
     gap: 9,
+  },
+  // 방송부 카드처럼 폭이 넓고 위아래로 요소가 많은 곳에서는
+  // 테두리로 한 번 묶어 줘야 "여기가 재생 영역"이라는 게 읽힙니다.
+  wrapLightFramed: {
+    background: "var(--pl-frame-bg)",
+    border: "1px solid var(--pl-frame-border)",
+    borderRadius: 999,
+    padding: "7px 16px 7px 7px",
+    gap: 11,
   },
   playButton: {
     flexShrink: 0,
@@ -263,13 +281,13 @@ const styles = {
   playButtonLight: {
     width: 30,
     height: 30,
-    background: "#fff",
-    border: "1px solid var(--st-line-3, #d3dae1)",
-    color: "var(--st-ink-2, #3b4753)",
+    background: "var(--pl-btn-bg)",
+    border: "1px solid var(--pl-btn-border)",
+    color: "var(--pl-btn-fg)",
   },
   playButtonLightActive: {
-    background: "var(--st-green, #3aa564)",
-    border: "1px solid var(--st-green, #3aa564)",
+    background: "var(--pl-btn-on)",
+    border: "1px solid var(--pl-btn-on)",
     color: "#fff",
   },
   track: {
@@ -295,7 +313,7 @@ const styles = {
   trackBaseLight: {
     height: 3,
     borderRadius: 2,
-    background: "var(--st-rule, #e8edf1)",
+    background: "var(--pl-track)",
   },
   trackFill: {
     position: "absolute",
@@ -306,7 +324,7 @@ const styles = {
     background: "var(--dawn)",
   },
   trackFillLight: {
-    background: "var(--st-green, #3aa564)",
+    background: "var(--pl-fill)",
     borderRadius: 2,
   },
   thumb: {
@@ -326,7 +344,7 @@ const styles = {
     width: 8,
     height: 8,
     marginLeft: -4,
-    background: "var(--st-green, #3aa564)",
+    background: "var(--pl-fill)",
     border: "2px solid #fff",
   },
   time: {
@@ -340,9 +358,9 @@ const styles = {
     color: "var(--paper-dim)",
   },
   timeLight: {
-    fontFamily: "var(--st-mono, monospace)",
+    fontFamily: "var(--pl-mono, monospace)",
     fontSize: 10.5,
-    color: "var(--st-faint, #a3aeb9)",
+    color: "var(--pl-time)",
   },
   failed: {
     fontSize: 12,
@@ -350,7 +368,7 @@ const styles = {
     padding: "8px 0",
   },
   failedLight: {
-    color: "var(--st-mute, #8b97a3)",
+    color: "var(--pl-time)",
     padding: "6px 0",
     fontSize: 11.5,
   },
