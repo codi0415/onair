@@ -214,8 +214,22 @@ function Dashboard({ onAuthFail }) {
   // credentials: "same-origin"은 같은 출처에만 쿠키를 보낸다는 뜻입니다.
   const adminFetch = useCallback(
     async (url, options = {}) => {
+      // 본문이 있는 메서드에는 Content-Type: application/json이 반드시 붙어야 합니다.
+      // middleware.js가 JSON이 아닌 POST를 415로 막습니다(교차 출처 CSRF 차단).
+      // 보낼 내용이 없어도 빈 객체를 실어야 통과합니다 —
+      // 헤더만 붙이고 본문을 비우면 서버가 JSON 파싱에서 400을 냅니다.
+      const method = (options.method || "GET").toUpperCase();
+      const needsBody = method === "POST" || method === "PUT" || method === "PATCH";
+      const withBody = needsBody
+        ? {
+            headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+            body: options.body ?? "{}",
+          }
+        : {};
+
       const res = await fetch(url, {
         ...options,
+        ...withBody,
         credentials: "same-origin",
       });
       if (res.status === 401) {
@@ -427,7 +441,15 @@ function Dashboard({ onAuthFail }) {
             style={{ ...styles.linkButton, color: "var(--ad-red)" }}
             onClick={async () => {
               try {
-                await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
+                // 이 호출은 지금까지 Content-Type이 없어 middleware에서 415로 막혔습니다.
+                // finally에서 화면만 로그아웃시켜 통과한 것처럼 보였지만
+                // 서버 쿠키는 그대로 살아 있었습니다.
+                await fetch("/api/admin/logout", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "Content-Type": "application/json" },
+                  body: "{}",
+                });
               } finally {
                 onAuthFail();
               }
