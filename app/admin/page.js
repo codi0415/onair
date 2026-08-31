@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, Children } from "react";
+import { useState, useEffect, useCallback, useRef, Children } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { classifyDate } from "@/lib/schoolCalendar";
 import AudioPreview from "@/app/components/AudioPreview";
@@ -202,10 +202,8 @@ function Dashboard({ onAuthFail }) {
   const [blocklist, setBlocklist] = useState([]);
   // Gemini 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
   const [screening, setScreening] = useState(null);
-  const [screenBusy, setScreenBusy] = useState(false);
-  const [screenMessage, setScreenMessage] = useState(null);
   // 방송부가 들어오자마자 "지금 뭘 해야 하는지"부터 보이도록 대시보드를 첫 화면으로 둡니다.
-  const [view, setView] = useState("dashboard"); // "dashboard" | "queue" | "list" | "calendar" | "manual" | "blocklist" | "danger"
+  const [view, setView] = useState("dashboard"); // "dashboard" | "queue" | "list" | "calendar" | "manual" | "ai" | "blocklist" | "danger"
   const [loadError, setLoadError] = useState(null);
   const [listSort, setListSort] = useState("oldest"); // 목록 탭 정렬 기준
 
@@ -273,54 +271,6 @@ function Dashboard({ onAuthFail }) {
   }, [adminFetch]);
 
   // 심사가 실패할 때 원인을 가르기 위한 진단. 상태 코드와 응답 원문을 그대로 보여줍니다.
-  async function testScreening() {
-    setScreenBusy(true);
-    setScreenMessage(null);
-    try {
-      const out = await adminFetch("/api/admin/screen?test=1", { method: "POST" });
-      const d = out.diagnosis || {};
-      setScreenMessage({
-        type: d.ok ? "ok" : "error",
-        text: d.ok
-          ? [
-              `연결 정상 · 모델 ${d.model}`,
-              // 검색 쿼리가 비어 있으면 도구가 안 켜진 것입니다.
-              // 이게 없으면 "판정은 나왔는데 사실 추측이었다"를 알아챌 방법이 없습니다.
-              d.queries?.length
-                ? `검색 실행됨: ${d.queries.slice(0, 3).join(" / ")}`
-                : "⚠ 검색이 실행되지 않았습니다 — 판정이 추측일 수 있습니다",
-              `응답 ${JSON.stringify(d.results)}`,
-            ].join(" · ")
-          : `모델 ${d.model || "?"} · ${d.error || d.reason || "알 수 없는 실패"}`,
-      });
-    } catch (err) {
-      setScreenMessage({ type: "error", text: err.message });
-    } finally {
-      setScreenBusy(false);
-    }
-  }
-
-  async function runScreening() {
-    setScreenBusy(true);
-    setScreenMessage(null);
-    try {
-      const out = await adminFetch("/api/admin/screen", { method: "POST" });
-      const parts = [`${out.screened}곡 심사 완료`];
-      if (out.flagged) parts.push(`확인 필요 ${out.flagged}곡`);
-      if (out.remaining) parts.push(`남은 곡 ${out.remaining}곡`);
-      if (out.rateLimited) parts.push("무료 한도에 걸려 중단됨 — 잠시 후 다시 눌러 주세요");
-      // 곡마다 검색이 돌아 한 번에 다 못 끝냅니다. 멈춘 게 오류가 아니라는 걸 분명히 합니다.
-      else if (out.stoppedEarly) parts.push("시간이 다 되어 여기까지 — 버튼을 다시 눌러 이어서 하세요");
-      if (out.errors?.length) parts.push(out.errors[0]);
-      setScreenMessage({ type: out.errors?.length ? "error" : "ok", text: parts.join(" · ") });
-      await loadScreening();
-    } catch (err) {
-      setScreenMessage({ type: "error", text: err.message });
-    } finally {
-      setScreenBusy(false);
-    }
-  }
-
   const loadBlocklist = useCallback(async () => {
     try {
       const data = await adminFetch("/api/admin/blocklist");
@@ -407,6 +357,7 @@ function Dashboard({ onAuthFail }) {
     { key: "list", label: "목록" },
     { key: "calendar", label: "달력" },
     { key: "manual", label: "곡 직접 등록" },
+    { key: "ai", label: "AI 자동심사" },
     { key: "blocklist", label: "비속어 사전" },
     { key: "danger", label: "데이터 관리" },
   ];
@@ -489,10 +440,15 @@ function Dashboard({ onAuthFail }) {
           onGoToView={setView}
           isMobile={isMobile}
           screening={screening}
-          screenBusy={screenBusy}
-          screenMessage={screenMessage}
-          onRunScreening={runScreening}
-          onTestScreening={testScreening}
+        />
+      )}
+
+      {view === "ai" && (
+        <AiScreeningView
+          adminFetch={adminFetch}
+          screening={screening}
+          onReload={loadScreening}
+          isMobile={isMobile}
         />
       )}
 
@@ -659,10 +615,6 @@ function DashboardOverview({
   onGoToView,
   isMobile,
   screening,
-  screenBusy,
-  screenMessage,
-  onRunScreening,
-  onTestScreening,
 }) {
   if (requests === null) {
     return <p style={styles.hint}>불러오는 중…</p>;
@@ -810,8 +762,13 @@ function DashboardOverview({
           )}
         </Panel>
 
-        {/* Gemini 사전심사 */}
-        <Panel title="AI 사전심사" badge={screening?.enabled ? screening.model : "꺼짐"}>
+        {/* AI 사전심사 요약. 실행·설정·관리는 전용 탭으로 옮겼습니다 —
+            대시보드는 "지금 뭘 해야 하는지"만 보여주는 자리라 설명이 길어지면 안 됩니다. */}
+        <Panel
+          title="AI 자동심사"
+          badge={screening?.enabled ? screening.model : "꺼짐"}
+          action={{ label: "관리", onClick: () => onGoToView("ai") }}
+        >
           {!screening ? (
             <EmptyNote>불러오는 중…</EmptyNote>
           ) : !screening.enabled ? (
@@ -831,44 +788,12 @@ function DashboardOverview({
                   <b>{screening.counts.ok}</b> 문제 없음
                 </span>
               </div>
-              <p style={styles.aiHint}>
-                {screening.unscreened > 0
-                  ? `아직 심사하지 않은 곡 ${screening.unscreened}곡이 있습니다.`
-                  : "모든 신청곡이 심사되었습니다."}{" "}
-                곡마다 <b>실제로 검색해서</b> 가사와 곡 정보를 확인한 뒤 판정합니다.
-                한 곡은 한 번만 심사하므로 같은 곡이 여러 번 신청돼도 추가 비용이 없지만,
-                검색이 끼는 만큼 느려서 한 번에 다 끝나지 않습니다 — 남으면 버튼을 다시 눌러 주세요.
-              </p>
-              <button
-                style={styles.aiButton}
-                disabled={screenBusy || screening.unscreened === 0}
-                onClick={onRunScreening}
-              >
-                {screenBusy
-                  ? "심사 중…"
-                  : screening.unscreened > 0
-                  ? `${Math.min(screening.unscreened, screening.maxPerRun)}곡 심사하기`
-                  : "심사할 새 곡 없음"}
-              </button>
-              <button
-                style={styles.aiTestButton}
-                disabled={screenBusy}
-                onClick={onTestScreening}
-              >
-                연결 테스트
-              </button>
-              {screenMessage && (
-                <p
-                  style={{
-                    ...styles.aiResult,
-                    color:
-                      screenMessage.type === "error"
-                        ? "var(--ad-red-deep)"
-                        : "var(--ad-accent-deep)",
-                  }}
-                >
-                  {screenMessage.text}
-                </p>
+              {screening.unscreened > 0 ? (
+                <button style={styles.aiButton} onClick={() => onGoToView("ai")}>
+                  심사 안 된 {screening.unscreened}곡 처리하러 가기 →
+                </button>
+              ) : (
+                <EmptyNote>모든 신청곡이 심사되었습니다.</EmptyNote>
               )}
             </>
           )}
@@ -1146,10 +1071,13 @@ function RequestCard({
       ? broadcastIndex?.get(songKey(r.title, r.artist))
       : null;
 
-  // Gemini 사전심사 결과. ok는 굳이 알릴 필요가 없어 표시하지 않습니다
-  // (전부 배지가 붙으면 정작 봐야 할 warn/block이 묻힙니다).
+  // Gemini 사전심사 결과.
+  //   · ok는 굳이 알릴 필요가 없어 표시하지 않습니다
+  //     (전부 배지가 붙으면 정작 봐야 할 warn/block이 묻힙니다).
+  //   · grounded가 아닌 판정(예전 추측 방식)도 표시하지 않습니다. 근거 없이 나온 값이라
+  //     방송부가 그걸 믿고 반려하면 학생만 손해입니다. 다시 심사되면 그때 다시 뜹니다.
   const ai = screening?.get(songKey(r.title, r.artist));
-  const aiFlag = ai && ai.verdict !== "ok" ? ai : null;
+  const aiFlag = ai && ai.grounded && ai.verdict !== "ok" ? ai : null;
 
   return (
     <li style={styles.card}>
@@ -1214,9 +1142,7 @@ function RequestCard({
           {aiFlag.verdict === "block" ? "AI 판정: 부적절" : "AI 판정: 확인 권장"}
           {aiFlag.reason ? ` — ${aiFlag.reason}` : ""}
           <div style={styles.rebroadcastHint}>
-            {aiFlag.grounded
-              ? "검색으로 곡을 찾아본 뒤 낸 판정입니다. 그래도 최종 결정은 직접 들어 보고 해 주세요."
-              : "제목·아티스트만 보고 낸 예측이라 틀릴 수 있습니다. 직접 들어 보고 정해 주세요."}
+            검색으로 곡을 찾아본 뒤 낸 판정입니다. 그래도 최종 결정은 직접 들어 보고 해 주세요.
           </div>
           {/* 무엇을 보고 판단했는지. 근거를 열어볼 수 없으면 방송부 입장에서는
               여전히 "AI가 그냥 찍은 값"이라, 출처를 판정 바로 밑에 둡니다. */}
@@ -1853,6 +1779,552 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+// ---------------------------------------------------------------------------
+// AI 자동심사 탭
+// ---------------------------------------------------------------------------
+//
+// 대시보드에서 떼어낸 이유: 실행·설정·판정 관리가 한 패널에 다 들어가니 설명 문장만
+// 길어지고, 정작 방송부가 조정해야 하는 값(분당 요청 수, 한 요청당 곡 수)은 손댈 수가
+// 없었습니다. 무료 한도에 걸리는 건 그 값들을 못 만져서 생기는 문제입니다.
+
+const MODEL_OPTIONS = [
+  { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (기본 · 가장 쌈)" },
+  { value: "gemini-3.5-flash", label: "gemini-3.5-flash (더 정확 · 한도 빨리 참)" },
+  { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (구세대 · 한도 넉넉)" },
+];
+
+function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const [filter, setFilter] = useState("warn");
+  const [confirmReset, setConfirmReset] = useState(null);
+  // "남은 곡 전부"를 눌렀을 때 한 번의 실행으로 안 끝나면 이어서 돌립니다.
+  // 45초마다 버튼을 다시 누르게 하는 건 208곡짜리 작업에서 할 짓이 아닙니다.
+  const [progress, setProgress] = useState(null);
+  const stopRef = useRef(false);
+
+  // 서버에서 받은 설정을 편집용으로 한 번만 복사합니다.
+  useEffect(() => {
+    if (screening?.settings && !draft) setDraft(screening.settings);
+  }, [screening, draft]);
+
+  if (!screening) return <p style={styles.hint}>불러오는 중…</p>;
+
+  if (!screening.enabled) {
+    return (
+      <div style={styles.aiPanel}>
+        <h2 style={styles.aiSectionTitle}>AI 자동심사</h2>
+        <p style={styles.aiLead}>
+          <b>GEMINI_API_KEY</b>가 서버에 설정되지 않아 기능이 꺼져 있습니다.
+          Google AI Studio에서 키를 발급해 Vercel 환경변수에 넣고 재배포하면 켜집니다.
+        </p>
+      </div>
+    );
+  }
+
+  const s = draft || screening.settings;
+  const est = screening.estimate;
+  const dirty = draft && JSON.stringify(draft) !== JSON.stringify(screening.settings);
+
+  function setField(key, value) {
+    setDraft((d) => ({ ...(d || screening.settings), [key]: value }));
+  }
+
+  async function saveSettings() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "saveSettings", settings: draft }),
+      });
+      setDraft(out.settings);
+      setMessage({ type: "ok", text: "설정을 저장했습니다." });
+      await onReload();
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runOnce(limit) {
+    return adminFetch("/api/admin/screen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "run", limit }),
+    });
+  }
+
+  // 남은 곡이 없어질 때까지(또는 멈춤/한도 초과까지) 이어서 실행합니다.
+  async function runAll() {
+    stopRef.current = false;
+    setBusy(true);
+    setMessage(null);
+    let done = 0;
+    let rounds = 0;
+    try {
+      for (;;) {
+        if (stopRef.current) {
+          setMessage({ type: "ok", text: `중단했습니다 · ${done}곡 심사 완료` });
+          break;
+        }
+        rounds += 1;
+        setProgress({ done, round: rounds });
+        const out = await runOnce(undefined);
+        done += out.screened || 0;
+        setProgress({ done, round: rounds });
+
+        if (out.errors?.length) {
+          setMessage({ type: "error", text: `${done}곡 처리 후 중단 · ${out.errors[0]}` });
+          break;
+        }
+        if (out.rateLimited) {
+          setMessage({
+            type: "error",
+            text: `${done}곡까지 하고 무료 한도에 걸렸습니다. 아래 설정에서 분당 요청 수를 낮추거나, 내일 다시 이어서 해 주세요.`,
+          });
+          break;
+        }
+        if (!out.remaining) {
+          setMessage({ type: "ok", text: `${done}곡 심사 완료 · 남은 곡 없음` });
+          break;
+        }
+        // stoppedEarly면 시간이 모자라 끊긴 것뿐이라 그대로 다음 회차로 넘어갑니다.
+      }
+    } catch (err) {
+      setMessage({ type: "error", text: `${done}곡 처리 후 실패 · ${err.message}` });
+    } finally {
+      setProgress(null);
+      setBusy(false);
+      await onReload();
+    }
+  }
+
+  async function testConnection() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "diagnose" }),
+      });
+      const d = out.diagnosis || {};
+      if (!d.ok) {
+        setMessage({ type: "error", text: `모델 ${d.model || "?"} · ${d.error || d.reason || "알 수 없는 실패"}` });
+      } else if (d.grounded && !d.queries?.length) {
+        // 이게 없으면 "판정은 나왔는데 사실 추측이었다"를 알아챌 방법이 없습니다.
+        setMessage({
+          type: "error",
+          text: "연결은 되지만 검색이 실행되지 않았습니다 — 이 상태로 심사하면 근거 없는 추측이 쌓입니다. 모델을 바꾸거나 담당자에게 문의해 주세요.",
+        });
+      } else {
+        setMessage({
+          type: "ok",
+          text: d.grounded
+            ? `정상 · 모델 ${d.model} · 검색 실행됨 (${d.queries.slice(0, 2).join(" / ")})`
+            : `정상 · 모델 ${d.model} · 검색 꺼짐(추측 모드)`,
+        });
+      }
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // 곡 하나만 다시 심사: 판정을 지우면 다음 실행에서 대상에 들어갑니다.
+  async function rescreenOne(key) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await adminFetch("/api/admin/screen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resetScreenings", scope: "one", songKey: key }),
+      });
+      setMessage({ type: "ok", text: "판정을 지웠습니다. 다음 심사에서 다시 봅니다." });
+      await onReload();
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetScreenings(scope) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resetScreenings", scope }),
+      });
+      setMessage({
+        type: "ok",
+        text: scope === "keepLegacy"
+          ? `${out.updated ?? 0}건을 그대로 쓰기로 표시했습니다.`
+          : `${out.deleted ?? 0}건을 지웠습니다. 다시 심사 대상이 됩니다.`,
+      });
+      setConfirmReset(null);
+      await onReload();
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const rows = (screening.screenings || []).filter((r) => {
+    if (filter === "all") return true;
+    if (filter === "legacy") return !r.grounded;
+    return r.grounded && r.verdict === filter;
+  });
+
+  return (
+    <div style={styles.aiWrap}>
+      {message && (
+        <div
+          style={{
+            ...styles.messageBox,
+            border: `1px solid ${message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)"}`,
+            color: message.type === "error" ? "var(--ad-red-deep)" : "var(--ad-accent-deep)",
+          }}
+        >
+          {message.text}
+        </div>
+      )}
+
+      {/* ── 실행 ─────────────────────────────────────────────────────── */}
+      <section style={styles.aiPanel}>
+        <div style={styles.aiPanelHead}>
+          <h2 style={styles.aiSectionTitle}>심사 실행</h2>
+          <span style={styles.aiBadge}>{screening.model}</span>
+        </div>
+
+        <div style={{ ...styles.aiStatRow, gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(4, 1fr)" }}>
+          <AiStat label="심사 안 됨" value={screening.unscreened} tone={screening.unscreened ? "warn" : "muted"} />
+          <AiStat label="부적절" value={screening.counts.block} tone="bad" />
+          <AiStat label="확인 권장" value={screening.counts.warn} tone="warn" />
+          <AiStat label="문제 없음" value={screening.counts.ok} tone="ok" />
+        </div>
+
+        {screening.unscreened > 0 && (
+          <p style={styles.aiLead}>
+            지금 설정이면 <b>{est.requests}회 요청</b>
+            {est.searches > 0 && <> · 검색 <b>{est.searches}회</b></>} · 약{" "}
+            <b>{Math.ceil(est.estimatedSeconds / 60)}분</b> 걸립니다.
+            <br />
+            <span style={styles.aiMuted}>
+              무료 한도: 분당 {est.freeRpm}회 · 하루 {est.freeRequestsPerDay}회 · 검색 월 {est.freeSearchPerMonth}회
+            </span>
+          </p>
+        )}
+
+        <div style={styles.aiButtonRow}>
+          <button
+            style={styles.aiPrimaryButton}
+            disabled={busy || screening.unscreened === 0}
+            onClick={runAll}
+          >
+            {busy && progress
+              ? `심사 중… ${progress.done}곡 완료`
+              : screening.unscreened > 0
+              ? `남은 ${screening.unscreened}곡 전부 심사`
+              : "심사할 새 곡 없음"}
+          </button>
+          {busy && progress && (
+            <button style={styles.aiGhostButton} onClick={() => (stopRef.current = true)}>
+              멈추기
+            </button>
+          )}
+          <button style={styles.aiGhostButton} disabled={busy} onClick={testConnection}>
+            연결 테스트
+          </button>
+        </div>
+
+        {screening.legacy > 0 && (
+          <div style={styles.aiLegacyBox}>
+            <b>구버전 판정 {screening.legacy}건</b> — 검색 없이 추측으로 낸 값이라 신청 카드에는
+            표시하지 않습니다. 위에서 심사를 돌리면 검색으로 다시 봅니다.
+            <div style={styles.aiButtonRow}>
+              <button
+                style={styles.aiGhostButton}
+                disabled={busy}
+                onClick={() => setConfirmReset("keepLegacy")}
+              >
+                다시 안 하고 그대로 쓰기
+              </button>
+              <button
+                style={styles.aiGhostButton}
+                disabled={busy}
+                onClick={() => setConfirmReset("legacy")}
+              >
+                구버전 판정 지우기
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── 설정 ─────────────────────────────────────────────────────── */}
+      <section style={styles.aiPanel}>
+        <h2 style={styles.aiSectionTitle}>설정</h2>
+        <p style={styles.aiLead}>
+          무료 한도에 걸리면 <b>한 요청당 곡 수</b>를 늘리세요. 같은 곡을 더 적은 요청으로
+          처리해서 분당 한도에 덜 걸립니다.
+        </p>
+
+        <div style={{ ...styles.aiFormGrid, gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr" }}>
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>모델</span>
+            <select
+              value={s.model}
+              disabled={screening.modelLockedByEnv}
+              onChange={(e) => setField("model", e.target.value)}
+              style={styles.aiInput}
+            >
+              {MODEL_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>{m.label}</option>
+              ))}
+              {!MODEL_OPTIONS.some((m) => m.value === s.model) && (
+                <option value={s.model}>{s.model}</option>
+              )}
+            </select>
+            {screening.modelLockedByEnv && (
+              <span style={styles.aiFieldHint}>환경변수 GEMINI_MODEL이 설정돼 있어 여기서 못 바꿉니다.</span>
+            )}
+          </label>
+
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>한 요청당 곡 수</span>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={s.batchSize}
+              onChange={(e) => setField("batchSize", e.target.value)}
+              style={styles.aiInput}
+            />
+            <span style={styles.aiFieldHint}>
+              크게 잡을수록 요청 수가 줄어 한도에 덜 걸립니다. 너무 크면(10 이상) 뒤쪽 곡 판정이 부실해집니다.
+            </span>
+          </label>
+
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>분당 요청 수</span>
+            <input
+              type="number"
+              min={1}
+              max={300}
+              value={s.rpm}
+              onChange={(e) => setField("rpm", e.target.value)}
+              style={styles.aiInput}
+            />
+            <span style={styles.aiFieldHint}>무료 등급은 분당 15회입니다. 12 정도로 여유를 두세요.</span>
+          </label>
+
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>한 번에 최대 곡 수</span>
+            <input
+              type="number"
+              min={1}
+              max={500}
+              value={s.maxPerRun}
+              onChange={(e) => setField("maxPerRun", e.target.value)}
+              style={styles.aiInput}
+            />
+            <span style={styles.aiFieldHint}>하루 한도(1,000회)를 한 번에 다 쓰지 않도록 막는 상한입니다.</span>
+          </label>
+        </div>
+
+        <label style={styles.aiToggleRow}>
+          <input
+            type="checkbox"
+            checked={s.grounded}
+            onChange={(e) => setField("grounded", e.target.checked)}
+          />
+          <span>
+            <b>검색해서 판단</b>
+            <span style={styles.aiFieldHint}>
+              끄면 모델이 아는 대로만 판정합니다 — 빠르고 검색 과금이 없지만 근거가 없어
+              신청 카드에 출처가 안 붙습니다. 무료 검색 한도(월 5,000회)를 다 썼을 때 임시로 쓰세요.
+            </span>
+          </span>
+        </label>
+
+        <label style={styles.aiToggleRow}>
+          <input
+            type="checkbox"
+            checked={s.enabled}
+            onChange={(e) => setField("enabled", e.target.checked)}
+          />
+          <span>
+            <b>자동심사 사용</b>
+            <span style={styles.aiFieldHint}>끄면 심사를 실행할 수 없습니다. 이미 나온 판정은 그대로 남습니다.</span>
+          </span>
+        </label>
+
+        <div style={styles.aiButtonRow}>
+          <button style={styles.aiPrimaryButton} disabled={busy || !dirty} onClick={saveSettings}>
+            {dirty ? "설정 저장" : "저장됨"}
+          </button>
+          {dirty && (
+            <button style={styles.aiGhostButton} onClick={() => setDraft(screening.settings)}>
+              되돌리기
+            </button>
+          )}
+          <button
+            style={styles.aiGhostButton}
+            disabled={busy}
+            onClick={() => setDraft(screening.defaults)}
+          >
+            기본값으로
+          </button>
+        </div>
+      </section>
+
+      {/* ── 판정 관리 ────────────────────────────────────────────────── */}
+      <section style={styles.aiPanel}>
+        <div style={styles.aiPanelHead}>
+          <h2 style={styles.aiSectionTitle}>판정 결과</h2>
+          <span style={styles.aiBadge}>{rows.length}곡</span>
+        </div>
+
+        <div style={styles.aiFilterRow}>
+          {[
+            { key: "warn", label: "확인 권장" },
+            { key: "block", label: "부적절" },
+            { key: "ok", label: "문제 없음" },
+            { key: "legacy", label: `구버전 ${screening.legacy}` },
+            { key: "all", label: "전체" },
+          ].map((f) => (
+            <button
+              key={f.key}
+              onClick={() => setFilter(f.key)}
+              style={{
+                ...styles.aiFilterButton,
+                ...(filter === f.key ? styles.aiFilterButtonActive : {}),
+              }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {rows.length === 0 ? (
+          <EmptyNote>해당하는 판정이 없습니다.</EmptyNote>
+        ) : (
+          <ul style={styles.aiList}>
+            {rows.slice(0, 200).map((r) => (
+              <li key={r.song_key} style={styles.aiRow}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={styles.aiRowTitle}>
+                    <span style={styles.aiRowName}>{r.title}</span>
+                    <span
+                      style={{
+                        ...styles.aiVerdictTag,
+                        ...(r.verdict === "block"
+                          ? { background: "var(--ad-red-soft)", color: "var(--ad-red-deep)" }
+                          : r.verdict === "warn"
+                          ? { background: "var(--ad-amber-soft)", color: "var(--ad-amber-deep)" }
+                          : { background: "var(--ad-accent-soft)", color: "var(--ad-accent-deep)" }),
+                      }}
+                    >
+                      {r.verdict === "block" ? "부적절" : r.verdict === "warn" ? "확인 권장" : "문제 없음"}
+                    </span>
+                    {!r.grounded && <span style={styles.aiLegacyTag}>구버전 · 표시 안 됨</span>}
+                  </div>
+                  <div style={styles.aiRowMeta}>
+                    {r.artist}
+                    {r.reason ? ` · ${r.reason}` : ""}
+                  </div>
+                  {r.sources?.length > 0 && (
+                    <div style={styles.aiRowSources}>
+                      {r.sources.slice(0, 3).map((src, i) => (
+                        <a
+                          key={src.url || i}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={styles.aiRowSourceLink}
+                          title={src.url}
+                        >
+                          {src.title || hostOf(src.url)}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button style={styles.aiRowButton} disabled={busy} onClick={() => rescreenOne(r.song_key)}>
+                  다시 심사
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {rows.length > 200 && <EmptyNote>외 {rows.length - 200}곡 더 있습니다.</EmptyNote>}
+
+        <div style={styles.aiDangerRow}>
+          <button style={styles.aiDangerButton} disabled={busy} onClick={() => setConfirmReset("all")}>
+            판정 기록 전체 삭제
+          </button>
+        </div>
+      </section>
+
+      {confirmReset && (
+        <div style={styles.modalOverlay} onClick={() => setConfirmReset(null)}>
+          <div style={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+            <h3 style={styles.modalTitle}>
+              {confirmReset === "keepLegacy" ? "구버전 판정을 그대로 쓸까요?" : "정말 지울까요?"}
+            </h3>
+            <p style={styles.aiLead}>
+              {confirmReset === "keepLegacy"
+                ? `구버전 판정 ${screening.legacy}건을 "검색으로 확인한 것"으로 표시합니다. 다시 심사하지 않고 지금 값을 그대로 쓰며, 신청 카드에도 다시 표시됩니다. 근거(출처)는 없는 상태로 남습니다.`
+                : confirmReset === "legacy"
+                ? `구버전 판정 ${screening.legacy}건을 지웁니다. 다음 심사에서 검색으로 다시 봅니다.`
+                : "모든 판정 기록을 지웁니다. 전체 곡을 처음부터 다시 심사해야 하고, 그만큼 무료 한도를 씁니다."}
+            </p>
+            <div style={styles.aiButtonRow}>
+              <button
+                style={styles.aiDangerButton}
+                disabled={busy}
+                onClick={() => resetScreenings(confirmReset)}
+              >
+                {busy ? "처리 중…" : "실행"}
+              </button>
+              <button style={styles.aiGhostButton} onClick={() => setConfirmReset(null)}>
+                취소
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AiStat({ label, value, tone }) {
+  const color = {
+    bad: "var(--ad-red-deep)",
+    warn: "var(--ad-amber-deep)",
+    ok: "var(--ad-accent-deep)",
+    muted: "var(--ad-mute)",
+  }[tone];
+  return (
+    <div style={styles.aiStat}>
+      <span style={styles.aiStatLabel}>{label}</span>
+      <span style={{ ...styles.aiStatValue, color }}>{value}</span>
     </div>
   );
 }
@@ -2692,6 +3164,273 @@ const styles = {
     background: "var(--ad-red-soft)",
     border: "1px solid var(--ad-red)",
   },
+  // ---------- AI 자동심사 탭 ----------
+  aiWrap: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 14,
+  },
+  aiPanel: {
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 14,
+    padding: 18,
+    minWidth: 0,
+  },
+  aiPanelHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    flexWrap: "wrap",
+    rowGap: 6,
+    marginBottom: 12,
+  },
+  aiSectionTitle: {
+    margin: 0,
+    fontSize: 15,
+    fontWeight: 700,
+  },
+  aiBadge: {
+    fontFamily: "var(--ad-mono)",
+    fontSize: 11,
+    color: "var(--ad-dim)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 999,
+    padding: "2px 9px",
+  },
+  aiLead: {
+    fontSize: 13,
+    lineHeight: 1.7,
+    color: "var(--ad-dim)",
+    margin: "0 0 12px",
+    wordBreak: "keep-all",
+  },
+  aiMuted: {
+    fontSize: 12,
+    color: "var(--ad-mute)",
+  },
+  aiStatRow: {
+    display: "grid",
+    gap: 8,
+    marginBottom: 14,
+  },
+  aiStat: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 3,
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: "10px 12px",
+    minWidth: 0,
+  },
+  aiStatLabel: {
+    fontSize: 11,
+    color: "var(--ad-mute)",
+    fontWeight: 600,
+  },
+  aiStatValue: {
+    fontFamily: "var(--ad-serif)",
+    fontSize: 26,
+    lineHeight: 1.1,
+  },
+  aiButtonRow: {
+    display: "flex",
+    gap: 8,
+    flexWrap: "wrap",
+    marginTop: 10,
+  },
+  aiPrimaryButton: {
+    border: 0,
+    borderRadius: 10,
+    background: "var(--ad-accent)",
+    color: "var(--ad-on-accent)",
+    padding: "11px 18px",
+    fontSize: 14,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 44,
+  },
+  aiGhostButton: {
+    border: "1px solid var(--ad-line-strong)",
+    background: "var(--ad-surface)",
+    color: "var(--ad-ink-2)",
+    borderRadius: 10,
+    padding: "11px 16px",
+    fontSize: 13.5,
+    cursor: "pointer",
+    minHeight: 44,
+  },
+  aiDangerButton: {
+    border: "1px solid var(--ad-red)",
+    background: "var(--ad-surface)",
+    color: "var(--ad-red-deep)",
+    borderRadius: 10,
+    padding: "10px 16px",
+    fontSize: 13.5,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 42,
+  },
+  aiLegacyBox: {
+    marginTop: 14,
+    background: "var(--ad-sunken)",
+    border: "1px dashed var(--ad-line-strong)",
+    borderRadius: 10,
+    padding: "12px 14px",
+    fontSize: 12.5,
+    lineHeight: 1.7,
+    color: "var(--ad-dim)",
+    wordBreak: "keep-all",
+  },
+  aiFormGrid: {
+    display: "grid",
+    gap: 14,
+    marginBottom: 14,
+  },
+  aiField: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 5,
+    minWidth: 0,
+  },
+  aiFieldLabel: {
+    fontFamily: "var(--ad-mono)",
+    fontSize: 11,
+    letterSpacing: "0.06em",
+    color: "var(--ad-dim)",
+    fontWeight: 600,
+  },
+  aiFieldHint: {
+    display: "block",
+    fontSize: 11.5,
+    lineHeight: 1.6,
+    color: "var(--ad-mute)",
+    wordBreak: "keep-all",
+  },
+  aiInput: {
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 9,
+    padding: "10px 12px",
+    fontSize: 14,
+    outline: "none",
+    minWidth: 0,
+  },
+  aiToggleRow: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 10,
+    padding: "10px 0",
+    borderTop: "1px solid var(--ad-line)",
+    fontSize: 13.5,
+    lineHeight: 1.6,
+  },
+  aiFilterRow: {
+    display: "flex",
+    gap: 6,
+    flexWrap: "wrap",
+    marginBottom: 12,
+  },
+  aiFilterButton: {
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
+    color: "var(--ad-dim)",
+    borderRadius: 999,
+    padding: "6px 13px",
+    fontSize: 12.5,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  aiFilterButtonActive: {
+    background: "var(--ad-accent)",
+    border: "1px solid var(--ad-accent)",
+    color: "var(--ad-on-accent)",
+  },
+  aiList: {
+    listStyle: "none",
+    padding: 0,
+    margin: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+  },
+  aiRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: "10px 12px",
+    minWidth: 0,
+  },
+  aiRowTitle: {
+    display: "flex",
+    alignItems: "center",
+    gap: 7,
+    flexWrap: "wrap",
+    rowGap: 4,
+    minWidth: 0,
+  },
+  aiRowName: {
+    fontSize: 13.5,
+    fontWeight: 600,
+    overflowWrap: "anywhere",
+  },
+  aiVerdictTag: {
+    flexShrink: 0,
+    fontSize: 10.5,
+    fontWeight: 700,
+    borderRadius: 999,
+    padding: "2px 8px",
+  },
+  aiLegacyTag: {
+    flexShrink: 0,
+    fontFamily: "var(--ad-mono)",
+    fontSize: 10,
+    color: "var(--ad-mute)",
+    border: "1px solid var(--ad-line-strong)",
+    borderRadius: 4,
+    padding: "1px 5px",
+  },
+  aiRowMeta: {
+    fontSize: 12,
+    color: "var(--ad-mute)",
+    marginTop: 3,
+    overflowWrap: "anywhere",
+  },
+  aiRowSources: {
+    display: "flex",
+    gap: 8,
+    flexWrap: "wrap",
+    marginTop: 5,
+  },
+  aiRowSourceLink: {
+    fontSize: 11,
+    color: "var(--ad-accent-deep)",
+    textDecoration: "underline",
+    textUnderlineOffset: 2,
+    maxWidth: 200,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  aiRowButton: {
+    flexShrink: 0,
+    border: "1px solid var(--ad-line-strong)",
+    background: "var(--ad-surface)",
+    color: "var(--ad-dim)",
+    borderRadius: 8,
+    padding: "7px 11px",
+    fontSize: 12,
+    cursor: "pointer",
+  },
+  aiDangerRow: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTop: "1px solid var(--ad-line)",
+  },
   aiCountRow: {
     display: "flex",
     flexWrap: "wrap",
@@ -2701,12 +3440,6 @@ const styles = {
   aiCount: {
     fontSize: 13,
     color: "var(--ad-dim)",
-  },
-  aiHint: {
-    fontSize: 12,
-    lineHeight: 1.6,
-    color: "var(--ad-mute)",
-    margin: "0 0 12px",
   },
   aiButton: {
     width: "100%",
@@ -2718,26 +3451,6 @@ const styles = {
     fontSize: 14,
     fontWeight: 700,
     cursor: "pointer",
-  },
-  aiTestButton: {
-    width: "100%",
-    marginTop: 8,
-    background: "none",
-    color: "var(--ad-dim)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 10,
-    padding: "9px 0",
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  aiResult: {
-    fontSize: 12,
-    lineHeight: 1.6,
-    margin: "10px 0 0",
-    // 진단 응답은 한 줄이 길어서 그대로 두면 패널 밖으로 넘칩니다.
-    wordBreak: "break-word",
-    whiteSpace: "pre-wrap",
   },
   rebroadcastBox: {
     background: "rgba(255,180,84,0.12)",
