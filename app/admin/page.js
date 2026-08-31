@@ -2507,6 +2507,15 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
         )}
 
         {/* ── 방학 중 등교 기간 ─────────────────────────────────────── */}
+        {calendar.conflicts > 0 && (
+          <div style={styles.adjustConflictBox}>
+            <b>공휴일·주말에 잡혀 있는 곡이 {calendar.conflicts}일치 있습니다.</b>
+            <br />
+            그대로 두면 그 곡은 그냥 안 나갑니다. 아무것도 체크하지 않고 <b>미리보기</b>만
+            눌러도 다음 방송일로 밀어냅니다.
+          </div>
+        )}
+
         <div style={styles.modalSectionLabel}>방학 중 등교 기간</div>
         <p style={styles.adjustLead}>
           학사일정표상 방학이지만 실제로는 학교에 오는 기간입니다(겨울방학 방과후 등).
@@ -2549,6 +2558,9 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
         <p style={styles.adjustLead}>
           체크한 날에는 곡이 배정되지 않고, 그 뒤 곡들이 한 칸씩 밀립니다.
           <b> 앞으로 당겨지지는 않습니다</b> — 이미 잡힌 곡이 예정보다 일찍 나가는 일은 없습니다.
+          <br />
+          한글날처럼 <b>이미 공휴일인 날</b>은 체크할 필요가 없습니다. 곡이 잡혀 있으면
+          <span style={{ color: "var(--ad-red-deep)" }}> ! 표시</span>로 나오고, 미리보기를 누르면 함께 밀려납니다.
         </p>
 
         {days.length === 0 ? (
@@ -2557,6 +2569,21 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
           <div style={styles.adjustDayList}>
             {days.map((d) => {
               const checked = Boolean(skip[d.date]);
+              // 이미 공휴일·주말인데 곡이 잡혀 있는 날. 체크로 건너뛸 대상이 아니라
+              // (이미 방송이 없는 날이라) 밀어내야 하는 대상입니다.
+              if (d.conflict) {
+                return (
+                  <div key={d.date} style={{ ...styles.adjustDayRow, ...styles.adjustDayRowConflict }}>
+                    <span style={styles.adjustConflictMark}>!</span>
+                    <span style={styles.adjustDayDate}>
+                      {d.date.slice(5).replace("-", ".")} ({d.weekday})
+                    </span>
+                    <span style={styles.adjustDayMeta}>
+                      {d.reason} · {d.songs}곡 배정됨 — 옮겨야 함
+                    </span>
+                  </div>
+                );
+              }
               return (
                 <label
                   key={d.date}
@@ -4018,6 +4045,35 @@ const styles = {
     fontSize: 13,
     cursor: "pointer",
     minWidth: 0,
+  },
+  adjustConflictBox: {
+    background: "var(--ad-red-soft)",
+    color: "var(--ad-red-deep)",
+    border: "1px solid var(--ad-red)",
+    borderRadius: 10,
+    padding: "11px 14px",
+    fontSize: 12.5,
+    lineHeight: 1.7,
+    marginBottom: 14,
+    wordBreak: "keep-all",
+  },
+  adjustDayRowConflict: {
+    background: "var(--ad-red-soft)",
+    color: "var(--ad-red-deep)",
+    cursor: "default",
+  },
+  adjustConflictMark: {
+    flexShrink: 0,
+    width: 16,
+    height: 16,
+    borderRadius: "50%",
+    background: "var(--ad-red)",
+    color: "#fff",
+    fontSize: 11,
+    fontWeight: 700,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
   },
   adjustDayRowChecked: {
     background: "var(--ad-red-soft)",

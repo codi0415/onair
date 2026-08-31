@@ -54,25 +54,42 @@ export async function GET(request) {
   let windowEnd = addDays(lastScheduled, 14);
   if (windowEnd > addDays(today, WINDOW_DAYS)) windowEnd = addDays(today, WINDOW_DAYS);
 
-  // 조정 후보로 보여줄 날: 지금 기준 "방송하는 날" + 이미 건너뛰기로 지정한 날.
-  // 주말·방학처럼 원래 방송이 없는 날까지 뿌리면 목록만 길어지고 고를 게 없습니다.
+  // 조정 창에 띄울 날 세 종류:
+  //   1) 지금 기준 방송하는 날            → 체크해서 건너뛸 수 있는 후보
+  //   2) 이미 건너뛰기로 지정해 둔 날      → 체크를 풀어 되돌릴 수 있게
+  //   3) **학사일정상 방송이 없는데 곡이 잡혀 있는 날** (한글날에 배정된 곡 등)
+  //      이걸 빼먹어서 처음엔 그런 곡을 화면에서 볼 수도, 옮길 수도 없었습니다.
+  //      체크 대상은 아닙니다(이미 공휴일이라 건너뛸 필요가 없음). 대신 "옮겨야 함"으로
+  //      드러내서, 미리보기를 누르면 뒤로 밀린다는 걸 알 수 있게 합니다.
+  //
+  // 주말·방학이면서 곡도 없는 날은 뿌려 봐야 고를 게 없어서 뺍니다.
   const days = [];
   const songCountByDate = new Map();
   for (const g of groups) {
     songCountByDate.set(g.oldDate, (songCountByDate.get(g.oldDate) || 0) + 1);
   }
 
+  let conflicts = 0;
   for (let d = today; d <= windowEnd; d = addDays(d, 1)) {
     const info = classifyDate(d, overrides);
     const skipped = Boolean(overrides.skipDays[d]);
-    if (!info.broadcast && !skipped) continue;
+    const songs = songCountByDate.get(d) || 0;
+    if (!info.broadcast && !skipped && songs === 0) continue;
+
+    // 방송이 없는 날인데 곡이 잡혀 있음 = 그대로 두면 그 곡은 그냥 안 나갑니다.
+    const conflict = !info.broadcast && !skipped && songs > 0;
+    if (conflict) conflicts += 1;
+
     days.push({
       date: d,
       weekday: weekdayLabel(d),
       skipped,
-      reason: skipped ? overrides.skipDays[d] : null,
+      broadcast: info.broadcast,
+      conflict,
+      // 왜 방송이 없는 날인지(한글날 / 주말 / 겨울방학 …)를 그대로 보여줍니다.
+      reason: skipped ? overrides.skipDays[d] : info.broadcast ? null : info.reason,
       caution: info.caution || null,
-      songs: songCountByDate.get(d) || 0,
+      songs,
     });
   }
 
@@ -81,6 +98,9 @@ export async function GET(request) {
       today,
       overrides,
       days,
+      // 공휴일·주말에 잘못 잡혀 있는 곡이 몇 날에 걸쳐 있는지.
+      // 창을 열자마자 이 숫자로 "지금 손봐야 하는 게 있다"를 알립니다.
+      conflicts,
       scheduled: groups.map((g) => ({
         date: g.oldDate,
         title: g.title,
