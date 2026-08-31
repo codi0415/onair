@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, Children } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { classifyDate } from "@/lib/schoolCalendar";
+import { AI_PRESETS } from "@/lib/aiPresets";
 import AudioPreview from "@/app/components/AudioPreview";
 import {
   songKey,
@@ -201,7 +202,7 @@ function Dashboard({ onAuthFail }) {
   const [requests, setRequests] = useState(null);
   const [blocklist, setBlocklist] = useState([]);
   const [calendar, setCalendar] = useState(null);
-  // Gemini 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
+  // AI 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
   const [screening, setScreening] = useState(null);
   // 방송부가 들어오자마자 "지금 뭘 해야 하는지"부터 보이도록 대시보드를 첫 화면으로 둡니다.
   const [view, setView] = useState("dashboard"); // "dashboard" | "queue" | "list" | "calendar" | "manual" | "ai" | "blocklist" | "danger"
@@ -799,7 +800,7 @@ function DashboardOverview({
             <EmptyNote>불러오는 중…</EmptyNote>
           ) : !screening.enabled ? (
             <EmptyNote>
-              GEMINI_API_KEY를 설정하면 신청곡을 미리 훑어 부적절한 곡을 골라 줍니다.
+              OPENROUTER_API_KEY를 설정하면 신청곡을 미리 훑어 부적절한 곡을 골라 줍니다.
             </EmptyNote>
           ) : (
             <>
@@ -1097,7 +1098,7 @@ function RequestCard({
       ? broadcastIndex?.get(songKey(r.title, r.artist))
       : null;
 
-  // Gemini 사전심사 결과.
+  // AI 사전심사 결과.
   //   · ok는 굳이 알릴 필요가 없어 표시하지 않습니다
   //     (전부 배지가 붙으면 정작 봐야 할 warn/block이 묻힙니다).
   //   · grounded가 아닌 판정(예전 추측 방식)도 표시하지 않습니다. 근거 없이 나온 값이라
@@ -1835,11 +1836,9 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
 // 길어지고, 정작 방송부가 조정해야 하는 값(분당 요청 수, 한 요청당 곡 수)은 손댈 수가
 // 없었습니다. 무료 한도에 걸리는 건 그 값들을 못 만져서 생기는 문제입니다.
 
-const MODEL_OPTIONS = [
-  { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite (기본 · 가장 쌈)" },
-  { value: "gemini-3.5-flash", label: "gemini-3.5-flash (더 정확 · 한도 빨리 참)" },
-  { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (구세대 · 한도 넉넉)" },
-];
+// 모델 목록을 코드에 박지 않습니다. OpenRouter 카탈로그는 수시로 바뀌어서,
+// 하드코딩해 두면 없어진 이름이 남아 404가 나고 그때 무엇으로 바꿔야 할지 알 수가 없습니다.
+// 대신 "목록 불러오기"로 실제 쓸 수 있는 모델을 받아 옵니다.
 
 function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
   const [draft, setDraft] = useState(null);
@@ -1850,7 +1849,28 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
   // "남은 곡 전부"를 눌렀을 때 한 번의 실행으로 안 끝나면 이어서 돌립니다.
   // 45초마다 버튼을 다시 누르게 하는 건 208곡짜리 작업에서 할 짓이 아닙니다.
   const [progress, setProgress] = useState(null);
+  const [models, setModels] = useState(null);
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const [spent, setSpent] = useState(0);
   const stopRef = useRef(false);
+
+  async function loadModels() {
+    setModelsBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/screen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "listModels" }),
+      });
+      if (!out.ok) throw new Error(out.error || "모델 목록을 못 받았습니다.");
+      setModels(out.models || []);
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setModelsBusy(false);
+    }
+  }
 
   // 서버에서 받은 설정을 편집용으로 한 번만 복사합니다.
   useEffect(() => {
@@ -1864,19 +1884,32 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
       <div style={styles.aiPanel}>
         <h2 style={styles.aiSectionTitle}>AI 자동심사</h2>
         <p style={styles.aiLead}>
-          <b>GEMINI_API_KEY</b>가 서버에 설정되지 않아 기능이 꺼져 있습니다.
-          Google AI Studio에서 키를 발급해 Vercel 환경변수에 넣고 재배포하면 켜집니다.
+          <b>OPENROUTER_API_KEY</b>가 서버에 설정되지 않아 기능이 꺼져 있습니다.
+          openrouter.ai/keys 에서 키를 발급해 Vercel 환경변수에 넣고 재배포하면 켜집니다.
         </p>
       </div>
     );
   }
 
   const s = draft || screening.settings;
-  const est = screening.estimate;
+  // 서버가 준 추정치는 "저장된 설정" 기준입니다. 화면에서 값을 만지는 동안에도
+  // 비용이 따라 움직여야 하므로, 같은 공식을 여기서 한 번 더 돕니다.
+  // (공식이 두 곳에 있는 건 부담이지만, 저장해야만 비용이 보이는 것보다 낫습니다.)
+  const est = estimateFor(s, screening.unscreened, screening.estimate);
   const dirty = draft && JSON.stringify(draft) !== JSON.stringify(screening.settings);
 
   function setField(key, value) {
     setDraft((d) => ({ ...(d || screening.settings), [key]: value }));
+  }
+
+  function applyPreset(patch) {
+    setDraft((d) => ({ ...(d || screening.settings), ...patch }));
+  }
+
+  // 지금 값이 어느 프리셋과 같은지 표시하기 위한 비교.
+  // 프리셋이 건드리는 항목만 봅니다(모델은 프리셋이 정하지 않습니다).
+  function matchesPreset(current, patch) {
+    return Object.entries(patch).every(([k, v]) => String(current?.[k]) === String(v));
   }
 
   async function saveSettings() {
@@ -1913,16 +1946,23 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
     setMessage(null);
     let done = 0;
     let rounds = 0;
+    let spentUsd = 0;
+    setSpent(0);
     try {
       for (;;) {
         if (stopRef.current) {
-          setMessage({ type: "ok", text: `중단했습니다 · ${done}곡 심사 완료` });
+          setMessage({
+            type: "ok",
+            text: `중단했습니다 · ${done}곡 심사 완료${spentUsd ? ` · 이번 비용 $${spentUsd.toFixed(3)}` : ""}`,
+          });
           break;
         }
         rounds += 1;
         setProgress({ done, round: rounds });
         const out = await runOnce(undefined);
         done += out.screened || 0;
+        spentUsd += out.cost || 0;
+        setSpent(spentUsd);
         setProgress({ done, round: rounds });
 
         if (out.errors?.length) {
@@ -1937,7 +1977,10 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
           break;
         }
         if (!out.remaining) {
-          setMessage({ type: "ok", text: `${done}곡 심사 완료 · 남은 곡 없음` });
+          setMessage({
+            type: "ok",
+            text: `${done}곡 심사 완료 · 남은 곡 없음${spentUsd ? ` · 이번 비용 $${spentUsd.toFixed(3)}` : ""}`,
+          });
           break;
         }
         // stoppedEarly면 시간이 모자라 끊긴 것뿐이라 그대로 다음 회차로 넘어갑니다.
@@ -1963,18 +2006,19 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
       const d = out.diagnosis || {};
       if (!d.ok) {
         setMessage({ type: "error", text: `모델 ${d.model || "?"} · ${d.error || d.reason || "알 수 없는 실패"}` });
-      } else if (d.grounded && !d.queries?.length) {
+      } else if (d.grounded && !d.citedCount) {
         // 이게 없으면 "판정은 나왔는데 사실 추측이었다"를 알아챌 방법이 없습니다.
         setMessage({
           type: "error",
-          text: "연결은 되지만 검색이 실행되지 않았습니다 — 이 상태로 심사하면 근거 없는 추측이 쌓입니다. 모델을 바꾸거나 담당자에게 문의해 주세요.",
+          text: "연결은 되지만 검색 결과가 하나도 붙지 않았습니다 — 이 상태로 심사하면 근거 없는 추측이 쌓입니다. 다른 모델로 바꿔 보세요.",
         });
       } else {
+        const cost = typeof d.cost === "number" && d.cost > 0 ? ` · 이번 호출 $${d.cost.toFixed(4)}` : "";
         setMessage({
           type: "ok",
           text: d.grounded
-            ? `정상 · 모델 ${d.model} · 검색 실행됨 (${d.queries.slice(0, 2).join(" / ")})`
-            : `정상 · 모델 ${d.model} · 검색 꺼짐(추측 모드)`,
+            ? `정상 · 모델 ${d.model} · 검색 결과 ${d.citedCount}건 (${(d.sources || []).slice(0, 2).map((x) => hostOf(x.url)).join(" / ")})${cost}`
+            : `정상 · 모델 ${d.model} · 검색 꺼짐(추측 모드)${cost}`,
         });
       }
     } catch (err) {
@@ -2063,12 +2107,25 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
 
         {screening.unscreened > 0 && (
           <p style={styles.aiLead}>
-            지금 설정이면 <b>{est.requests}회 요청</b>
-            {est.searches > 0 && <> · 검색 <b>{est.searches}회</b></>} · 약{" "}
+            지금 설정이면 <b>{est.requests}회 요청</b> · 약{" "}
             <b>{Math.ceil(est.estimatedSeconds / 60)}분</b> 걸립니다.
+            {est.searches > 0 && (
+              <>
+                {" "}검색비 약 <b>${est.searchCostUsd}</b>
+                {est.resultsPerRequest > 10 && (
+                  <span style={{ color: "var(--ad-amber-deep)" }}>
+                    {" "}(요청당 결과 {est.resultsPerRequest}개 — 10개 초과분에 추가 요금)
+                  </span>
+                )}
+              </>
+            )}
             <br />
             <span style={styles.aiMuted}>
-              무료 한도: 분당 {est.freeRpm}회 · 하루 {est.freeRequestsPerDay}회 · 검색 월 {est.freeSearchPerMonth}회
+              {s.groundingSource === "web"
+                ? "웹 검색은 요청당 과금입니다(약 $0.007). 모델 토큰값은 별도이며, 실제 총액은 실행 후 표시됩니다."
+                : s.groundingSource === "free"
+                ? "위키백과에서 직접 가져오므로 검색비가 없습니다. 무료(:free) 모델을 고르면 총 비용이 0원입니다."
+                : "자료 없이 판정합니다. 검색비는 없지만 신청 카드에 근거(출처)가 붙지 않습니다."}
             </span>
           </p>
         )}
@@ -2080,7 +2137,7 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
             onClick={runAll}
           >
             {busy && progress
-              ? `심사 중… ${progress.done}곡 완료`
+              ? `심사 중… ${progress.done}곡 완료${spent ? ` ($${spent.toFixed(3)})` : ""}`
               : screening.unscreened > 0
               ? `남은 ${screening.unscreened}곡 전부 심사`
               : "심사할 새 곡 없음"}
@@ -2122,30 +2179,123 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
       {/* ── 설정 ─────────────────────────────────────────────────────── */}
       <section style={styles.aiPanel}>
         <h2 style={styles.aiSectionTitle}>설정</h2>
-        <p style={styles.aiLead}>
-          무료 한도에 걸리면 <b>한 요청당 곡 수</b>를 늘리세요. 같은 곡을 더 적은 요청으로
-          처리해서 분당 한도에 덜 걸립니다.
-        </p>
+        <div style={styles.aiPresetRow}>
+          {Object.entries(AI_PRESETS).map(([key, preset]) => (
+            <button
+              key={key}
+              style={{
+                ...styles.aiPresetButton,
+                ...(matchesPreset(s, preset.settings) ? styles.aiPresetButtonActive : {}),
+              }}
+              onClick={() => applyPreset(preset.settings)}
+              title={preset.hint}
+            >
+              <span style={styles.aiPresetLabel}>{preset.label}</span>
+              <span style={styles.aiPresetHint}>{preset.hint}</span>
+            </button>
+          ))}
+        </div>
 
         <div style={{ ...styles.aiFormGrid, gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr" }}>
           <label style={styles.aiField}>
             <span style={styles.aiFieldLabel}>모델</span>
-            <select
-              value={s.model}
-              disabled={screening.modelLockedByEnv}
-              onChange={(e) => setField("model", e.target.value)}
-              style={styles.aiInput}
-            >
-              {MODEL_OPTIONS.map((m) => (
-                <option key={m.value} value={m.value}>{m.label}</option>
-              ))}
-              {!MODEL_OPTIONS.some((m) => m.value === s.model) && (
-                <option value={s.model}>{s.model}</option>
-              )}
-            </select>
-            {screening.modelLockedByEnv && (
-              <span style={styles.aiFieldHint}>환경변수 GEMINI_MODEL이 설정돼 있어 여기서 못 바꿉니다.</span>
+            {models ? (
+              <select
+                value={models.some((m) => m.id === s.model) ? s.model : "__custom"}
+                disabled={screening.modelLockedByEnv}
+                onChange={(e) => e.target.value !== "__custom" && setField("model", e.target.value)}
+                style={styles.aiInput}
+              >
+                {!models.some((m) => m.id === s.model) && (
+                  <option value="__custom">{s.model} (목록에 없음)</option>
+                )}
+                {models.slice(0, 120).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                    {m.free ? " · 무료" : ` · $${m.inPerM}/$${m.outPerM} per 1M`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={s.model}
+                disabled={screening.modelLockedByEnv}
+                onChange={(e) => setField("model", e.target.value)}
+                placeholder="google/gemini-2.5-flash-lite"
+                style={styles.aiInput}
+              />
             )}
+            <div style={styles.aiButtonRow}>
+              <button style={styles.aiGhostButton} disabled={busy || modelsBusy} onClick={loadModels}>
+                {modelsBusy ? "불러오는 중…" : models ? `목록 새로고침 (${models.length}개)` : "모델 목록 불러오기"}
+              </button>
+              {models && (
+                <button style={styles.aiGhostButton} onClick={() => setModels(null)}>
+                  직접 입력
+                </button>
+              )}
+            </div>
+            {screening.modelLockedByEnv ? (
+              <span style={styles.aiFieldHint}>환경변수 OPENROUTER_MODEL이 설정돼 있어 여기서 못 바꿉니다.</span>
+            ) : (
+              <span style={styles.aiFieldHint}>
+                싼 순서로 정렬됩니다. 분류 작업이라 비싼 모델을 쓸 이유가 없습니다.
+                무료(:free) 모델은 분당·하루 한도가 낮아 200곡을 한 번에 돌리기 어렵습니다.
+              </span>
+            )}
+          </label>
+
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>예비 모델 (최대 3개)</span>
+            {models ? (
+              <select
+                value=""
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) return;
+                  const cur = s.fallbackModels || [];
+                  if (v === s.model || cur.includes(v) || cur.length >= 3) return;
+                  setField("fallbackModels", [...cur, v]);
+                }}
+                style={styles.aiInput}
+              >
+                <option value="">+ 예비 모델 추가</option>
+                {models
+                  .filter((m) => m.id !== s.model && !(s.fallbackModels || []).includes(m.id))
+                  .slice(0, 120)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id}
+                      {m.free ? " · 무료" : ` · $${m.inPerM}/$${m.outPerM} per 1M`}
+                    </option>
+                  ))}
+              </select>
+            ) : (
+              <span style={styles.aiFieldHint}>모델 목록을 먼저 불러오면 여기서 고를 수 있습니다.</span>
+            )}
+            {(s.fallbackModels || []).length > 0 && (
+              <div style={styles.aiChipRow}>
+                {s.fallbackModels.map((m, i) => (
+                  <span key={m} style={styles.aiChip}>
+                    {i + 1}. {m}
+                    <button
+                      style={styles.aiChipRemove}
+                      onClick={() =>
+                        setField("fallbackModels", s.fallbackModels.filter((x) => x !== m))
+                      }
+                      aria-label="제거"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <span style={styles.aiFieldHint}>
+              첫 모델이 하루 한도에 걸리거나 공급자가 죽으면 순서대로 넘어갑니다.
+              무료(:free) 모델은 하루 50회(크레딧 $10 이상이면 1,000회)라, 여러 개 걸어 두면
+              하나가 막혀도 심사가 멈추지 않습니다.
+            </span>
           </label>
 
           <label style={styles.aiField}>
@@ -2173,7 +2323,27 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
               onChange={(e) => setField("rpm", e.target.value)}
               style={styles.aiInput}
             />
-            <span style={styles.aiFieldHint}>무료 등급은 분당 15회입니다. 12 정도로 여유를 두세요.</span>
+            <span style={styles.aiFieldHint}>
+              429가 나면 낮추세요. 무료(:free) 모델은 분당 20회 안팎, 유료 모델은 충전한 크레딧에 따라 더 열립니다.
+            </span>
+          </label>
+
+          <label style={styles.aiField}>
+            <span style={styles.aiFieldLabel}>곡당 검색 결과 수</span>
+            <input
+              type="number"
+              min={1}
+              max={5}
+              value={s.webResultsPerSong}
+              onChange={(e) => setField("webResultsPerSong", e.target.value)}
+              disabled={s.groundingSource !== "web"}
+              style={styles.aiInput}
+            />
+            <span style={styles.aiFieldHint}>
+              {s.groundingSource === "web"
+                ? "한 요청에 받는 검색 결과는 10개까지 기본 요금에 포함되고, 넘으면 1개당 $0.001이 붙습니다. 가사 페이지 하나만 잡혀도 판정에는 대개 충분합니다."
+                : "웹 검색(유료)을 골랐을 때만 쓰입니다."}
+            </span>
           </label>
 
           <label style={styles.aiField}>
@@ -2186,24 +2356,49 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
               onChange={(e) => setField("maxPerRun", e.target.value)}
               style={styles.aiInput}
             />
-            <span style={styles.aiFieldHint}>하루 한도(1,000회)를 한 번에 다 쓰지 않도록 막는 상한입니다.</span>
+            <span style={styles.aiFieldHint}>한 번 실행에서 처리할 최대 곡 수. 비용이 한 번에 크게 나가는 걸 막는 상한입니다.</span>
           </label>
         </div>
 
-        <label style={styles.aiToggleRow}>
-          <input
-            type="checkbox"
-            checked={s.grounded}
-            onChange={(e) => setField("grounded", e.target.checked)}
-          />
-          <span>
-            <b>검색해서 판단</b>
-            <span style={styles.aiFieldHint}>
-              끄면 모델이 아는 대로만 판정합니다 — 빠르고 검색 과금이 없지만 근거가 없어
-              신청 카드에 출처가 안 붙습니다. 무료 검색 한도(월 5,000회)를 다 썼을 때 임시로 쓰세요.
-            </span>
-          </span>
-        </label>
+        <div style={styles.aiFieldLabel}>판정 근거를 어디서 가져올까요</div>
+        <div style={styles.aiSourceRow}>
+          {[
+            {
+              key: "free",
+              title: "위키백과 (무료)",
+              desc: "우리가 곡 문서를 직접 가져와 근거로 씁니다. 돈이 안 듭니다. 위키 문서가 없는 곡은 '확인 불가'로 나옵니다.",
+            },
+            {
+              key: "web",
+              title: "웹 검색 (유료)",
+              desc: "OpenRouter가 웹을 검색합니다. 가사까지 닿아 가장 정확하지만 요청당 $0.007이 붙습니다.",
+            },
+            {
+              key: "off",
+              title: "끔",
+              desc: "자료 없이 모델이 아는 대로만 판정합니다. 공짜지만 근거가 없어 카드에 출처가 안 붙습니다.",
+            },
+          ].map((opt) => (
+            <label
+              key={opt.key}
+              style={{
+                ...styles.aiSourceOption,
+                ...(s.groundingSource === opt.key ? styles.aiSourceOptionActive : {}),
+              }}
+            >
+              <input
+                type="radio"
+                name="groundingSource"
+                checked={s.groundingSource === opt.key}
+                onChange={() => setField("groundingSource", opt.key)}
+              />
+              <span style={{ minWidth: 0 }}>
+                <b>{opt.title}</b>
+                <span style={styles.aiFieldHint}>{opt.desc}</span>
+              </span>
+            </label>
+          ))}
+        </div>
 
         <label style={styles.aiToggleRow}>
           <input
@@ -2355,6 +2550,27 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
       )}
     </div>
   );
+}
+
+// lib/aiSettings.js의 quotaEstimate와 같은 공식입니다.
+// 검색 요금: 요청당 $0.007(결과 10개 포함), 초과분 1개당 $0.001.
+function estimateFor(settings, songCount, fallback) {
+  const batchSize = Number(settings?.batchSize) || 1;
+  const rpm = Number(settings?.rpm) || 1;
+  const perSong = Number(settings?.webResultsPerSong) || 1;
+  if (!songCount) return fallback;
+
+  const requests = Math.ceil(songCount / batchSize);
+  const resultsPerRequest = Math.min(20, Math.max(3, batchSize * perSong));
+  const perRequestUsd = 0.007 + Math.max(0, resultsPerRequest - 10) * 0.001;
+
+  return {
+    requests,
+    searches: settings?.grounded ? requests : 0,
+    searchCostUsd: settings?.grounded ? Math.round(requests * perRequestUsd * 1000) / 1000 : 0,
+    resultsPerRequest,
+    estimatedSeconds: Math.ceil((requests / rpm) * 60),
+  };
 }
 
 function AiStat({ label, value, tone }) {
@@ -3453,7 +3669,7 @@ const styles = {
   },
   // 재방송 경고. "확인 필요"(빨강)와 성격이 달라 색을 구분합니다.
   // 빨강은 "부적절할 수 있음", 주황은 "괜찮지만 중복임" — 방송부가 둘을 헷갈리면 안 됩니다.
-  // Gemini 사전심사 배지. 기존 "확인 필요"(메타데이터 기반)와 색을 나눠서
+  // AI 사전심사 배지. 기존 "확인 필요"(메타데이터 기반)와 색을 나눠서
   // 어느 쪽이 걸렸는지 한눈에 구분되게 합니다.
   aiBox: {
     fontSize: 12,
@@ -3615,6 +3831,90 @@ const styles = {
     lineHeight: 1.7,
     color: "var(--ad-dim)",
     wordBreak: "keep-all",
+  },
+  aiPresetRow: {
+    display: "flex",
+    gap: 8,
+    flexWrap: "wrap",
+    marginBottom: 16,
+  },
+  aiPresetButton: {
+    flex: "1 1 200px",
+    minWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: 4,
+    textAlign: "left",
+    background: "var(--ad-surface)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 12,
+    padding: "12px 14px",
+    cursor: "pointer",
+  },
+  aiPresetButtonActive: {
+    border: "1px solid var(--ad-accent)",
+    background: "var(--ad-accent-soft)",
+  },
+  aiPresetLabel: {
+    fontSize: 13.5,
+    fontWeight: 700,
+  },
+  aiPresetHint: {
+    fontSize: 11.5,
+    lineHeight: 1.6,
+    color: "var(--ad-mute)",
+    wordBreak: "keep-all",
+  },
+  aiSourceRow: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+    marginBottom: 14,
+  },
+  aiSourceOption: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 10,
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: "11px 13px",
+    cursor: "pointer",
+    fontSize: 13.5,
+    lineHeight: 1.6,
+    minWidth: 0,
+  },
+  aiSourceOptionActive: {
+    border: "1px solid var(--ad-accent)",
+    background: "var(--ad-accent-soft)",
+  },
+  aiChipRow: {
+    display: "flex",
+    gap: 6,
+    flexWrap: "wrap",
+    marginTop: 6,
+  },
+  aiChip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 999,
+    padding: "4px 6px 4px 11px",
+    fontFamily: "var(--ad-mono)",
+    fontSize: 11,
+    maxWidth: "100%",
+    overflow: "hidden",
+  },
+  aiChipRemove: {
+    border: 0,
+    background: "transparent",
+    color: "var(--ad-mute)",
+    cursor: "pointer",
+    fontSize: 11,
+    padding: "0 3px",
+    lineHeight: 1,
   },
   aiFormGrid: {
     display: "grid",

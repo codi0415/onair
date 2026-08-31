@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { requireAdmin, writeAudit } from "@/lib/adminAuth";
 import { getClientIp } from "@/lib/clientIp";
 import { songKey } from "@/lib/songKey";
-import { screenSongs, geminiEnabled, geminiModel, diagnose } from "@/lib/gemini";
+import { screenSongs, aiEnabled, aiModel, diagnose, listModels } from "@/lib/aiScreening";
 import { getAiSettings, saveAiSettings, quotaEstimate, DEFAULT_AI_SETTINGS } from "@/lib/aiSettings";
 
 export const runtime = "nodejs";
@@ -59,10 +59,10 @@ export async function GET(request) {
 
   return NextResponse.json(
     {
-      enabled: geminiEnabled(),
-      model: geminiModel(settings),
-      // 환경변수 GEMINI_MODEL이 설정돼 있으면 화면 설정이 무시된다는 걸 알려줘야 합니다.
-      modelLockedByEnv: Boolean(process.env.GEMINI_MODEL),
+      enabled: aiEnabled(),
+      model: aiModel(settings),
+      // 환경변수 OPENROUTER_MODEL이 설정돼 있으면 화면 설정이 무시된다는 걸 알려줘야 합니다.
+      modelLockedByEnv: Boolean(process.env.OPENROUTER_MODEL),
       settings,
       defaults: DEFAULT_AI_SETTINGS,
       unscreened: pending.songs.length,
@@ -100,6 +100,12 @@ export async function POST(request) {
     return NextResponse.json({ diagnosis: await diagnose(settings) }, { headers: NO_STORE });
   }
 
+  // 쓸 수 있는 모델 목록. 카탈로그가 수시로 바뀌어서 코드에 박아 두면
+  // 없어진 이름이 기본값으로 남아 404가 납니다.
+  if (action === "listModels") {
+    return NextResponse.json(await listModels(), { headers: NO_STORE });
+  }
+
   if (action === "saveSettings") {
     const out = await saveAiSettings(body.settings || {});
     if (!out.ok) return bad(out.error, 500);
@@ -132,8 +138,8 @@ export async function POST(request) {
 async function handleRun(request, body) {
   const settings = await getAiSettings();
 
-  if (!geminiEnabled()) {
-    return bad("GEMINI_API_KEY가 설정되지 않아 사전심사를 쓸 수 없습니다.", 503);
+  if (!aiEnabled()) {
+    return bad("OPENROUTER_API_KEY가 설정되지 않아 사전심사를 쓸 수 없습니다.", 503);
   }
   if (!settings.enabled) {
     return bad("AI 자동심사가 꺼져 있습니다. 설정에서 켜 주세요.", 409);
@@ -156,13 +162,11 @@ async function handleRun(request, body) {
     );
   }
 
-  const { verdicts, errors, calls, tokens, searches, rateLimited, stoppedEarly } = await screenSongs(
-    batch,
-    { settings, deadline: Date.now() + DEADLINE_MS }
-  );
+  const { verdicts, errors, calls, tokens, cost, searches, rateLimited, stoppedEarly } =
+    await screenSongs(batch, { settings, deadline: Date.now() + DEADLINE_MS });
 
   if (verdicts.length) {
-    const model = geminiModel(settings);
+    const model = aiModel(settings);
     const { error } = await supabaseAdmin.from("song_screenings").upsert(
       verdicts.map((v) => ({
         song_key: v.key,
@@ -193,6 +197,9 @@ async function handleRun(request, body) {
       calls,
       tokens,
       searches,
+      // OpenRouter가 알려주는 실제 청구액(USD). 검색이 요청당 과금이라
+      // "이번에 얼마 나갔는지"를 방송부가 볼 수 있어야 합니다.
+      cost,
       rateLimited,
       // 시간이 모자라 도중에 멈췄다는 뜻. 화면이 이어서 돌릴 수 있게 올립니다.
       stoppedEarly,
