@@ -200,6 +200,7 @@ function Dashboard({ onAuthFail }) {
   const [filter, setFilter] = useState("pending");
   const [requests, setRequests] = useState(null);
   const [blocklist, setBlocklist] = useState([]);
+  const [calendar, setCalendar] = useState(null);
   // Gemini 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
   const [screening, setScreening] = useState(null);
   // 방송부가 들어오자마자 "지금 뭘 해야 하는지"부터 보이도록 대시보드를 첫 화면으로 둡니다.
@@ -271,6 +272,18 @@ function Dashboard({ onAuthFail }) {
   }, [adminFetch]);
 
   // 심사가 실패할 때 원인을 가르기 위한 진단. 상태 코드와 응답 원문을 그대로 보여줍니다.
+  // 학사일정 보정값(방학 중 등교 기간 / 건너뛸 날). 달력과 방송 순서가 같은 값을 봐야
+  // 한쪽에서는 방송일인데 다른 쪽에서는 아닌 상태가 안 생깁니다.
+  const loadCalendar = useCallback(async () => {
+    try {
+      const data = await adminFetch("/api/admin/calendar");
+      setCalendar(data);
+    } catch {
+      // 보정값을 못 받아도 원래 학사일정만으로 화면은 돕니다.
+      setCalendar(null);
+    }
+  }, [adminFetch]);
+
   const loadBlocklist = useCallback(async () => {
     try {
       const data = await adminFetch("/api/admin/blocklist");
@@ -284,6 +297,7 @@ function Dashboard({ onAuthFail }) {
     loadRequests();
     loadBlocklist();
     loadScreening();
+    loadCalendar();
 
     // 10초마다 자동으로 새 요청이 있는지 확인합니다.
     // 화면이 백그라운드 탭으로 가려져 있을 때는 불필요한 요청을 줄이기 위해 멈춥니다.
@@ -294,7 +308,7 @@ function Dashboard({ onAuthFail }) {
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [loadRequests, loadBlocklist, loadScreening]);
+  }, [loadRequests, loadBlocklist, loadScreening, loadCalendar]);
 
   // 같은 곡을 여러 학생이 신청한 경우 한 카드로 묶여 있으므로, 처리도 그 그룹 전체에 적용합니다.
   // 신청자마다 각각 결과 메일을 받아야 하니 건별로 PATCH를 보냅니다(보통 1~3건).
@@ -374,7 +388,6 @@ function Dashboard({ onAuthFail }) {
     <div
       style={{
         ...styles.page,
-        maxWidth: WIDE_VIEWS.has(view) ? 1080 : 760,
         padding: isMobile ? "20px 12px 60px" : "30px 20px 60px",
       }}
     >
@@ -432,6 +445,10 @@ function Dashboard({ onAuthFail }) {
         </div>
       )}
 
+      {/* 폭이 좁아지는 건 여기부터입니다. 헤더(탭 줄)는 위에서 항상 같은 폭을 씁니다 —
+          탭마다 메뉴바가 접혔다 펴졌다 하면 누르려던 버튼이 자리를 옮깁니다. */}
+      <div style={{ maxWidth: WIDE_VIEWS.has(view) ? "none" : 760, margin: "0 auto" }}>
+
       {view === "dashboard" && (
         <DashboardOverview
           requests={requests}
@@ -462,6 +479,7 @@ function Dashboard({ onAuthFail }) {
           onUpdate={updateRequests}
           onGoToView={setView}
           isMobile={isMobile}
+          overrides={calendar?.overrides}
         />
       )}
 
@@ -471,6 +489,12 @@ function Dashboard({ onAuthFail }) {
           onUpdate={updateRequests}
           isMobile={isMobile}
           todayKey={todayKey}
+          calendar={calendar}
+          adminFetch={adminFetch}
+          onCalendarChange={async () => {
+            await loadCalendar();
+            await loadRequests();
+          }}
         />
       )}
 
@@ -543,6 +567,8 @@ function Dashboard({ onAuthFail }) {
           </ul>
         </>
       )}
+
+      </div>
     </div>
     </div>
   );
@@ -1343,7 +1369,7 @@ function QueueRow({ r, no, canComplete, isMobile, people, onComplete }) {
  *   "그래서 내일 아침에 뭘 트는가"를 한 줄로 읽기 어렵습니다.
  *   이 화면은 오직 그 순서만 위에서 아래로 보여주고, 그 자리에서 완료 처리까지 끝냅니다.
  */
-function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
+function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile, overrides }) {
   if (requests === null) return <p style={styles.hint}>불러오는 중…</p>;
 
   const todayKey = localDateKey(new Date());
@@ -1436,13 +1462,13 @@ function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
               {rel && <span style={styles.queueDayBadge}>{rel}</span>}
               {/* 학사일정상 방송이 없는 날에 곡이 배정돼 있으면 그 곡은 그냥 안 나갑니다.
                   달력에서만 알려주면 이 화면만 보고 넘어갈 때 놓칩니다. */}
-              {!classifyDate(date).broadcast && (
+              {!classifyDate(date, overrides).broadcast && (
                 <span style={styles.queueDayClosed}>
-                  방송 없음 · {classifyDate(date).reason}
+                  방송 없음 · {classifyDate(date, overrides).reason}
                 </span>
               )}
-              {classifyDate(date).caution && (
-                <span style={styles.queueDayCaution}>{classifyDate(date).caution}</span>
+              {classifyDate(date, overrides).caution && (
+                <span style={styles.queueDayCaution}>{classifyDate(date, overrides).caution}</span>
               )}
               <span style={styles.queueDayCount}>{songs.length}곡</span>
               {canComplete && songs.length > 1 && (
@@ -1506,7 +1532,9 @@ function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile }) {
   );
 }
 
-function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
+function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminFetch, onCalendarChange }) {
+  const overrides = calendar?.overrides;
+  const [adjustOpen, setAdjustOpen] = useState(false);
   const [monthCursor, setMonthCursor] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -1572,10 +1600,25 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
         </button>
       </div>
 
-      <p style={styles.calendarHint}>
-        날짜 칸을 누르면 그 날 방송 목록과 곡 배정 창이 열립니다.
-        지난 날짜에 완료 처리가 안 된 곡이 있으면 칸에 <b>완료</b> 버튼이 바로 나타납니다.
-      </p>
+      <div style={styles.calendarToolRow}>
+        <p style={{ ...styles.calendarHint, margin: 0, flex: 1, minWidth: 220 }}>
+          날짜 칸을 누르면 그 날 방송 목록과 곡 배정 창이 열립니다.
+          지난 날짜에 완료 처리가 안 된 곡이 있으면 칸에 <b>완료</b> 버튼이 바로 나타납니다.
+        </p>
+        <button style={styles.calendarAdjustButton} onClick={() => setAdjustOpen(true)}>
+          일정 조정
+        </button>
+      </div>
+
+      {adjustOpen && (
+        <ScheduleAdjustModal
+          calendar={calendar}
+          adminFetch={adminFetch}
+          isMobile={isMobile}
+          onClose={() => setAdjustOpen(false)}
+          onApplied={onCalendarChange}
+        />
+      )}
 
       <div style={styles.calendarGrid}>
         {WEEKDAYS.map((w) => (
@@ -1586,7 +1629,7 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
             return <div key={idx} style={{ ...styles.calendarCellEmpty, minHeight: cellMinHeight }} />;
           const key = dateKey(day);
           // 학사일정 기준 방송 여부. 방학·공휴일 칸에 곡을 배정하면 그 곡은 그냥 안 나갑니다.
-          const school = classifyDate(key);
+          const school = classifyDate(key, overrides);
           const songs = dedupeBySong(rawByDate[key] || []);
           const pending = unplayedIds(key).length;
           const isToday = key === todayKey;
@@ -1684,13 +1727,13 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey }) {
               <h3 style={styles.modalTitle}>{friendlyDate(dayFor)}</h3>
               {/* 곡을 고르기 직전이 방송 여부를 알려야 할 가장 중요한 순간입니다.
                   달력 칸에만 표시하면 창을 연 뒤에는 안 보입니다. */}
-              {!classifyDate(dayFor).broadcast && (
+              {!classifyDate(dayFor, overrides).broadcast && (
                 <span style={styles.queueDayClosed}>
-                  방송 없음 · {classifyDate(dayFor).reason}
+                  방송 없음 · {classifyDate(dayFor, overrides).reason}
                 </span>
               )}
-              {classifyDate(dayFor).caution && (
-                <span style={styles.queueDayCaution}>{classifyDate(dayFor).caution}</span>
+              {classifyDate(dayFor, overrides).caution && (
+                <span style={styles.queueDayCaution}>{classifyDate(dayFor, overrides).caution}</span>
               )}
               {relativeDayLabel(dayFor, todayKey) && (
                 <span style={styles.queueDayBadge}>{relativeDayLabel(dayFor, todayKey)}</span>
@@ -2330,6 +2373,268 @@ function AiStat({ label, value, tone }) {
 }
 
 
+// ---------------------------------------------------------------------------
+// 일정 조정
+// ---------------------------------------------------------------------------
+//
+// 하는 일 두 가지:
+//   1) 방학 중에도 등교하는 기간(겨울방학 방과후 등)을 등록합니다.
+//      학사일정표에는 "방학"이라 코드가 막고 있는데 실제로는 학교에 오는 기간입니다.
+//   2) "이 날은 방송 없음"으로 체크한 날을 빼고 예정곡을 뒤로 한 칸씩 밉니다.
+//
+// 미리보기를 먼저 보여주는 이유: 곡 수십 개의 날짜가 한 번에 바뀌는 작업입니다.
+// 무엇이 어디로 가는지 보지 않고 누르게 하면, 되돌리려면 일일이 손으로 고쳐야 합니다.
+
+function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplied }) {
+  const [ranges, setRanges] = useState(() => calendar?.overrides?.extraBroadcastRanges || []);
+  const [skip, setSkip] = useState(() => ({ ...(calendar?.overrides?.skipDays || {}) }));
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  if (!calendar) {
+    return (
+      <div style={styles.modalOverlay} onClick={onClose}>
+        <div style={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+          <p style={styles.hint}>학사일정을 불러오는 중…</p>
+        </div>
+      </div>
+    );
+  }
+
+  const days = calendar.days || [];
+  // 체크 상태가 바뀌면 이전 미리보기는 더 이상 맞지 않습니다.
+  function toggleDay(date, reason) {
+    setPreview(null);
+    setSkip((prev) => {
+      const next = { ...prev };
+      if (next[date]) delete next[date];
+      else next[date] = reason || "방송부 지정";
+      return next;
+    });
+  }
+
+  function updateRange(i, field, value) {
+    setPreview(null);
+    setRanges((prev) => prev.map((r, idx) => (idx === i ? { ...r, [field]: value } : r)));
+  }
+
+  function addRange() {
+    setPreview(null);
+    setRanges((prev) => [...prev, { name: "겨울방학 방과후", start: "", end: "" }]);
+  }
+
+  function removeRange(i) {
+    setPreview(null);
+    setRanges((prev) => prev.filter((_, idx) => idx !== i));
+  }
+
+  const validRanges = ranges.filter((r) => r.start && r.end && r.start <= r.end);
+
+  async function runPreview() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "preview",
+          skipDays: skip,
+          extraBroadcastRanges: validRanges,
+        }),
+      });
+      setPreview(out);
+      if (!out.moves.length) {
+        setMessage({ type: "ok", text: "옮길 곡이 없습니다. 지금 배정 그대로 괜찮습니다." });
+      }
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function apply() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const out = await adminFetch("/api/admin/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply",
+          skipDays: skip,
+          extraBroadcastRanges: validRanges,
+        }),
+      });
+      const parts = [`곡 ${out.movedSongs}개(신청 ${out.movedRequests}건) 이동`];
+      if (out.unplaced?.length) parts.push(`자리를 못 찾은 곡 ${out.unplaced.length}개`);
+      if (out.errors?.length) parts.push(out.errors[0]);
+      setMessage({ type: out.errors?.length ? "error" : "ok", text: parts.join(" · ") });
+      setPreview(null);
+      await onApplied();
+    } catch (err) {
+      setMessage({ type: "error", text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const checkedCount = Object.keys(skip).length;
+
+  return (
+    <div style={styles.modalOverlay} onClick={onClose}>
+      <div
+        style={{ ...styles.modalBox, width: 620, maxHeight: "88vh" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={styles.modalHead}>
+          <h3 style={styles.modalTitle}>일정 조정</h3>
+          <button style={styles.modalClose} onClick={onClose}>닫기</button>
+        </div>
+
+        {message && (
+          <div
+            style={{
+              ...styles.messageBox,
+              border: `1px solid ${message.type === "error" ? "var(--ad-red)" : "var(--ad-accent)"}`,
+              color: message.type === "error" ? "var(--ad-red-deep)" : "var(--ad-accent-deep)",
+            }}
+          >
+            {message.text}
+          </div>
+        )}
+
+        {/* ── 방학 중 등교 기간 ─────────────────────────────────────── */}
+        <div style={styles.modalSectionLabel}>방학 중 등교 기간</div>
+        <p style={styles.adjustLead}>
+          학사일정표상 방학이지만 실제로는 학교에 오는 기간입니다(겨울방학 방과후 등).
+          등록하면 그 기간 평일에도 곡을 배정할 수 있습니다. 주말·공휴일은 그대로 제외됩니다.
+        </p>
+
+        {ranges.length === 0 && <EmptyNote>등록된 기간이 없습니다.</EmptyNote>}
+        {ranges.map((r, i) => (
+          <div key={i} style={{ ...styles.adjustRangeRow, flexDirection: isMobile ? "column" : "row" }}>
+            <input
+              value={r.name}
+              onChange={(e) => updateRange(i, "name", e.target.value)}
+              placeholder="이름 (예: 겨울방학 방과후)"
+              maxLength={40}
+              style={{ ...styles.aiInput, flex: 1, minWidth: 0 }}
+            />
+            <input
+              type="date"
+              value={r.start}
+              onChange={(e) => updateRange(i, "start", e.target.value)}
+              style={{ ...styles.aiInput, flex: "none" }}
+            />
+            <input
+              type="date"
+              value={r.end}
+              onChange={(e) => updateRange(i, "end", e.target.value)}
+              style={{ ...styles.aiInput, flex: "none" }}
+            />
+            <button style={styles.adjustRemoveButton} onClick={() => removeRange(i)}>
+              삭제
+            </button>
+          </div>
+        ))}
+        <button style={styles.aiGhostButton} onClick={addRange}>
+          기간 추가
+        </button>
+
+        {/* ── 건너뛸 날 ─────────────────────────────────────────────── */}
+        <div style={styles.modalSectionLabel}>이 날은 방송 없음</div>
+        <p style={styles.adjustLead}>
+          체크한 날에는 곡이 배정되지 않고, 그 뒤 곡들이 한 칸씩 밀립니다.
+          <b> 앞으로 당겨지지는 않습니다</b> — 이미 잡힌 곡이 예정보다 일찍 나가는 일은 없습니다.
+        </p>
+
+        {days.length === 0 ? (
+          <EmptyNote>조정할 방송일이 없습니다.</EmptyNote>
+        ) : (
+          <div style={styles.adjustDayList}>
+            {days.map((d) => {
+              const checked = Boolean(skip[d.date]);
+              return (
+                <label
+                  key={d.date}
+                  style={{
+                    ...styles.adjustDayRow,
+                    ...(checked ? styles.adjustDayRowChecked : {}),
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleDay(d.date, d.caution)}
+                  />
+                  <span style={styles.adjustDayDate}>
+                    {d.date.slice(5).replace("-", ".")} ({d.weekday})
+                  </span>
+                  <span style={styles.adjustDayMeta}>
+                    {d.songs > 0 ? `${d.songs}곡 배정됨` : "비어 있음"}
+                    {d.caution ? ` · ${d.caution}` : ""}
+                    {checked && d.reason ? ` · ${d.reason}` : ""}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ── 미리보기 ──────────────────────────────────────────────── */}
+        {preview && preview.moves.length > 0 && (
+          <>
+            <div style={styles.modalSectionLabel}>이렇게 바뀝니다 · {preview.moves.length}곡</div>
+            <div style={styles.adjustPreviewList}>
+              {preview.moves.slice(0, 60).map((m, i) => (
+                <div key={i} style={styles.adjustPreviewRow}>
+                  <span style={styles.adjustPreviewTitle}>{m.title}</span>
+                  <span style={styles.adjustPreviewDates}>
+                    {m.oldDate.slice(5).replace("-", ".")}
+                    <span style={styles.adjustArrow}> → </span>
+                    <b>{m.newDate.slice(5).replace("-", ".")}</b>
+                  </span>
+                </div>
+              ))}
+              {preview.moves.length > 60 && (
+                <EmptyNote>외 {preview.moves.length - 60}곡 더 있습니다.</EmptyNote>
+              )}
+            </div>
+            {preview.unplaced?.length > 0 && (
+              <div style={styles.adjustWarnBox}>
+                자리를 못 찾은 곡 {preview.unplaced.length}개가 있습니다.
+                학사일정상 남은 방송일이 부족합니다 — 이 곡들은 그대로 둡니다.
+              </div>
+            )}
+          </>
+        )}
+
+        <div style={styles.aiButtonRow}>
+          <button style={styles.aiGhostButton} disabled={busy} onClick={runPreview}>
+            {busy ? "계산 중…" : "미리보기"}
+          </button>
+          <button
+            style={styles.aiPrimaryButton}
+            disabled={busy || !preview}
+            onClick={apply}
+            title={preview ? "" : "먼저 미리보기로 결과를 확인해 주세요"}
+          >
+            {preview?.moves?.length ? `${preview.moves.length}곡 옮기고 저장` : "저장"}
+          </button>
+        </div>
+        <p style={styles.adjustFoot}>
+          체크한 날({checkedCount}일)은 저장 후에도 계속 방송 없는 날로 유지됩니다.
+          체크를 풀고 다시 저장하면 되돌아갑니다.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+
 function BlocklistManager({ blocklist, adminFetch, onChange }) {
   const [newKeyword, setNewKeyword] = useState("");
   const [error, setError] = useState(null);
@@ -2907,8 +3212,9 @@ const styles = {
     marginBottom: 10,
   },
   page: {
-    // 실제 값은 호출부에서 view별로 덮어씁니다(WIDE_VIEWS 참고).
-    maxWidth: 760,
+    // 헤더까지 포함한 바깥 폭. 항상 이 값이라 탭을 옮겨도 메뉴바가 안 움직입니다.
+    // 본문만 view에 따라 좁아집니다(WIDE_VIEWS 참고).
+    maxWidth: 1080,
     margin: "0 auto",
   },
   dashHeader: {
@@ -3648,6 +3954,138 @@ const styles = {
     fontFamily: "var(--ad-mono)",
     fontSize: 16,
     fontWeight: 700,
+  },
+  // ---------- 일정 조정 ----------
+  calendarToolRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 12,
+    flexWrap: "wrap",
+    rowGap: 8,
+    marginBottom: 12,
+  },
+  calendarAdjustButton: {
+    flexShrink: 0,
+    border: "1px solid var(--ad-line-strong)",
+    background: "var(--ad-surface)",
+    color: "var(--ad-ink-2)",
+    borderRadius: 10,
+    padding: "9px 16px",
+    fontSize: 13.5,
+    fontWeight: 600,
+    cursor: "pointer",
+    minHeight: 40,
+  },
+  adjustLead: {
+    fontSize: 12.5,
+    lineHeight: 1.7,
+    color: "var(--ad-dim)",
+    margin: "0 0 10px",
+    wordBreak: "keep-all",
+  },
+  adjustRangeRow: {
+    display: "flex",
+    gap: 8,
+    marginBottom: 8,
+    alignItems: "center",
+  },
+  adjustRemoveButton: {
+    flexShrink: 0,
+    border: "1px solid var(--ad-line-strong)",
+    background: "var(--ad-surface)",
+    color: "var(--ad-red-deep)",
+    borderRadius: 8,
+    padding: "9px 12px",
+    fontSize: 12.5,
+    cursor: "pointer",
+  },
+  adjustDayList: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+    maxHeight: 260,
+    overflowY: "auto",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: 6,
+  },
+  adjustDayRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 9,
+    padding: "7px 9px",
+    borderRadius: 8,
+    fontSize: 13,
+    cursor: "pointer",
+    minWidth: 0,
+  },
+  adjustDayRowChecked: {
+    background: "var(--ad-red-soft)",
+    color: "var(--ad-red-deep)",
+  },
+  adjustDayDate: {
+    fontFamily: "var(--ad-mono)",
+    fontSize: 12.5,
+    fontWeight: 600,
+    flexShrink: 0,
+  },
+  adjustDayMeta: {
+    fontSize: 11.5,
+    color: "var(--ad-mute)",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    minWidth: 0,
+  },
+  adjustPreviewList: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+    maxHeight: 220,
+    overflowY: "auto",
+    background: "var(--ad-sunken)",
+    border: "1px solid var(--ad-line)",
+    borderRadius: 10,
+    padding: 8,
+  },
+  adjustPreviewRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    fontSize: 12.5,
+    padding: "4px 4px",
+    minWidth: 0,
+  },
+  adjustPreviewTitle: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    minWidth: 0,
+  },
+  adjustPreviewDates: {
+    flexShrink: 0,
+    fontFamily: "var(--ad-mono)",
+    fontSize: 12,
+    color: "var(--ad-dim)",
+  },
+  adjustArrow: {
+    color: "var(--ad-mute)",
+  },
+  adjustWarnBox: {
+    marginTop: 8,
+    background: "var(--ad-amber-soft)",
+    color: "var(--ad-amber-deep)",
+    borderRadius: 8,
+    padding: "9px 12px",
+    fontSize: 12.5,
+    lineHeight: 1.6,
+  },
+  adjustFoot: {
+    fontSize: 11.5,
+    color: "var(--ad-mute)",
+    lineHeight: 1.6,
+    margin: "10px 0 0",
   },
   calendarHint: {
     fontSize: 12,
