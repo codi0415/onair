@@ -2889,9 +2889,17 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
               )}
             </div>
             {preview.unplaced?.length > 0 && (
-              <div style={styles.adjustWarnBox}>
-                자리를 못 찾은 곡 {preview.unplaced.length}개가 있습니다.
-                학사일정상 남은 방송일이 부족합니다 — 이 곡들은 그대로 둡니다.
+              <div style={styles.adjustBlockBox}>
+                <b>자리가 모자라 저장할 수 없습니다 — {preview.unplaced.length}곡</b>
+                <br />
+                학사일정에 남은 방송일이{" "}
+                {preview.capacity ? `${preview.capacity.days}일(최대 ${preview.capacity.songs}곡)` : "부족"}
+                뿐입니다. <b>하루 곡 수</b>를 늘리거나, 건너뛴 날을 줄이거나,
+                방학 중 등교 기간을 더해 주세요.
+                <br />
+                <span style={styles.aiFieldHint}>
+                  절반만 반영된 일정은 아무것도 안 한 것보다 나쁩니다. 자리가 다 나올 때까지 저장을 막습니다.
+                </span>
               </div>
             )}
           </>
@@ -2903,11 +2911,21 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
           </button>
           <button
             style={styles.aiPrimaryButton}
-            disabled={busy || !preview}
+            disabled={busy || !preview || preview.unplaced?.length > 0}
             onClick={apply}
-            title={preview ? "" : "먼저 미리보기로 결과를 확인해 주세요"}
+            title={
+              preview
+                ? preview.unplaced?.length
+                  ? "자리가 모자란 곡이 있어 저장할 수 없습니다"
+                  : ""
+                : "먼저 미리보기로 결과를 확인해 주세요"
+            }
           >
-            {preview?.moves?.length ? `${preview.moves.length}곡 옮기고 저장` : "저장"}
+            {preview?.unplaced?.length
+              ? "자리 부족 — 저장 불가"
+              : preview?.moves?.length
+              ? `${preview.moves.length}곡 옮기고 저장`
+              : "저장"}
           </button>
         </div>
         <p style={styles.adjustFoot}>
@@ -4493,14 +4511,16 @@ const styles = {
   adjustArrow: {
     color: "var(--ad-mute)",
   },
-  adjustWarnBox: {
+  adjustBlockBox: {
     marginTop: 8,
-    background: "var(--ad-amber-soft)",
-    color: "var(--ad-amber-deep)",
+    background: "var(--ad-red-soft)",
+    color: "var(--ad-red-deep)",
+    border: "1px solid var(--ad-red)",
     borderRadius: 8,
-    padding: "9px 12px",
+    padding: "11px 13px",
     fontSize: 12.5,
-    lineHeight: 1.6,
+    lineHeight: 1.7,
+    wordBreak: "keep-all",
   },
   adjustFoot: {
     fontSize: 11.5,

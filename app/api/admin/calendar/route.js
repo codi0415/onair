@@ -176,12 +176,42 @@ export async function POST(request) {
 
   if (action === "preview") {
     return NextResponse.json(
-      { moves: plan.moves, unplaced: plan.unplaced, total: groups.length },
+      {
+        moves: plan.moves,
+        unplaced: plan.unplaced,
+        total: groups.length,
+        // 지금 설정으로 몇 곡까지 들어가는지. 이걸 미리 보여줘야
+        // "자리가 모자란다"가 실행 후가 아니라 실행 전에 드러납니다.
+        capacity: countCapacity(nextOverrides, today, Number(body.songsPerDay) || 2),
+      },
       { headers: NO_STORE }
     );
   }
 
   // ── 실제 적용 ──────────────────────────────────────────────────────────────
+  //
+  // 자리를 못 찾은 곡이 있으면 **적용하지 않습니다.**
+  //
+  // 2026-09-01에 이걸로 사고가 났습니다. 그때는 하루 1곡이라 168곡에 168일이
+  // 필요했는데 학사일정상 남은 방송일은 95일뿐이었습니다. 앞의 95곡만 자리를 받고
+  // 나머지 73곡은 unplaced가 되어 **원래 날짜에 그대로 남았습니다.** 그 결과
+  // 앞은 하루 1곡, 뒤는 2~3곡이 겹쳐 쌓였고, 방학인 12/31에 남은 곡까지 생겼습니다.
+  // 경고는 토스트 한 줄로 나갔지만 그걸로는 무슨 일이 벌어지는지 알 수 없었습니다.
+  //
+  // 절반만 반영된 일정은 아무것도 안 한 것보다 나쁩니다. 되돌리려면 손으로 다 고쳐야 합니다.
+  if (plan.unplaced.length && body.allowPartial !== true) {
+    return NextResponse.json(
+      {
+        error:
+          `${plan.unplaced.length}곡이 들어갈 방송일이 모자라 아무것도 바꾸지 않았습니다. ` +
+          `하루 곡 수를 늘리거나, 건너뛴 날을 줄이거나, 학사일정에 등교 기간을 더해 주세요.`,
+        unplaced: plan.unplaced,
+        capacity: true,
+      },
+      { status: 409, headers: NO_STORE }
+    );
+  }
+
   const saved = await saveCalendarOverrides(nextOverrides);
   if (!saved.ok) return bad(saved.error, 500);
 
@@ -220,6 +250,19 @@ export async function POST(request) {
 }
 
 // ---------------------------------------------------------------------------
+
+// 오늘 이후 학사일정에 남은 방송일 × 하루 곡 수 = 담을 수 있는 곡 수.
+// 재배치를 누르기 전에 "들어갈 자리가 있는지"를 숫자로 보여주기 위한 것입니다.
+function countCapacity(overrides, from, songsPerDay) {
+  let days = 0;
+  let d = from;
+  // 학사일정표가 2027-02-05에서 끝나므로 그 뒤로는 셀 것이 없습니다.
+  for (let i = 0; i < 800 && d <= "2027-12-31"; i += 1) {
+    if (classifyDate(d, overrides).broadcast) days += 1;
+    d = addDays(d, 1);
+  }
+  return { days, songs: days * Math.max(1, songsPerDay) };
+}
 
 // 같은 곡을 여러 명이 신청하면 행이 여러 개지만 방송은 한 번입니다.
 // 곡+날짜를 한 자리로 묶어야 "한 칸씩 밀기"가 자리 단위로 맞습니다.
