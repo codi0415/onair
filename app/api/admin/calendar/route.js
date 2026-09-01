@@ -169,7 +169,10 @@ export async function POST(request) {
   }
 
   const groups = groupBySongAndDate(rows || []);
-  const plan = planReflow(groups, nextOverrides);
+  const plan = planReflow(groups, nextOverrides, {
+    songsPerDay: Number(body.songsPerDay) || 2,
+    compact: body.compact === true,
+  });
 
   if (action === "preview") {
     return NextResponse.json(
@@ -200,7 +203,7 @@ export async function POST(request) {
 
   await writeAudit({
     action: "calendar_reflow",
-    detail: `skip=${Object.keys(nextOverrides.skipDays).length}, moved=${moved}, groups=${plan.moves.length}`,
+    detail: `skip=${Object.keys(nextOverrides.skipDays).length}, perDay=${Number(body.songsPerDay) || 2}, compact=${body.compact === true}, moved=${moved}, groups=${plan.moves.length}`,
     ip: getClientIp(request),
   });
 
@@ -249,34 +252,59 @@ function groupBySongAndDate(rows) {
  *
  * 규칙:
  *   · 순서는 그대로 둡니다(먼저 잡혀 있던 곡이 먼저).
- *   · **원래 날짜보다 앞으로는 절대 안 옮깁니다.** 빈칸을 메우겠다고 곡을 당겨오면
- *     "내일 나온다던 곡이 오늘 나오는" 일이 생깁니다. 건너뛴 날 뒤로 미는 것만 합니다.
- *   · 한 날에 한 자리. 원래 같은 날에 두 곡이 있었다면 뒤 곡은 다음 방송일로 갑니다.
+ *   · **하루에 songsPerDay곡까지만** 놓습니다. 다 차면 다음 방송일로 넘어갑니다.
+ *   · compact = false (기본)
+ *       원래 날짜보다 앞으로는 옮기지 않습니다. 건너뛴 날 뒤로 미는 것만 합니다.
+ *       "내일 나온다던 곡이 오늘 나오는" 일을 막기 위한 것입니다.
+ *   · compact = true
+ *       빈칸을 메우며 처음부터 다시 채웁니다. 곡이 앞당겨질 수 있습니다.
+ *       하루 1곡과 3곡이 뒤섞인 상태를 고르게 펴려면 이 방법밖에 없습니다.
+ *
+ * @param {number} songsPerDay 하루에 놓을 곡 수
+ * @param {boolean} compact    앞으로 당기는 것을 허용할지
  */
-function planReflow(groups, overrides) {
+function planReflow(groups, overrides, { songsPerDay = 2, compact = false } = {}) {
   const moves = [];
   const unplaced = [];
-  let cursor = null;
+
+  const perDay = Math.max(1, Math.min(10, Math.round(songsPerDay) || 1));
+
+  // 지금 채우고 있는 날과, 그 날에 몇 곡을 넣었는지.
+  let slotDate = null;
+  let slotUsed = 0;
 
   for (const g of groups) {
-    // 원래 날짜보다 앞은 안 됩니다. 커서(직전 곡 다음 날)와 비교해 더 뒤를 택합니다.
-    const from = cursor && cursor > g.oldDate ? cursor : g.oldDate;
-    const slot = nextBroadcastDay(from, overrides);
+    // 압축 모드가 아니면 원래 날짜보다 앞으로는 못 갑니다.
+    const floor = compact ? slotDate : slotDate && slotDate > g.oldDate ? slotDate : g.oldDate;
+    let candidate = floor ? floor : g.oldDate;
 
-    if (!slot) {
+    // 현재 날이 꽉 찼거나, 후보가 더 뒤면 다음 날부터 다시 찾습니다.
+    if (slotDate && candidate === slotDate && slotUsed >= perDay) {
+      candidate = addDays(slotDate, 1);
+    } else if (slotDate && candidate > slotDate) {
+      slotUsed = 0;
+    }
+
+    const placed = nextBroadcastDay(candidate, overrides);
+    if (!placed) {
       unplaced.push({ title: g.title, artist: g.artist, oldDate: g.oldDate });
       continue;
     }
 
-    cursor = addDays(slot, 1);
-    if (slot !== g.oldDate) {
+    if (placed !== slotDate) {
+      slotDate = placed;
+      slotUsed = 0;
+    }
+    slotUsed += 1;
+
+    if (placed !== g.oldDate) {
       moves.push({
         ids: g.ids,
         title: g.title,
         artist: g.artist,
         count: g.ids.length,
         oldDate: g.oldDate,
-        newDate: slot,
+        newDate: placed,
       });
     }
   }

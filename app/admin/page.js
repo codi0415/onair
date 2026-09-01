@@ -2607,6 +2607,9 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
+  const [songsPerDay, setSongsPerDay] = useState(2);
+  // 빈칸을 메우며 처음부터 다시 채울지. 곡이 앞당겨질 수 있어 기본은 꺼 둡니다.
+  const [compact, setCompact] = useState(false);
 
   if (!calendar) {
     return (
@@ -2628,6 +2631,11 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
       else next[date] = reason || "방송부 지정";
       return next;
     });
+  }
+
+  function setPlan(setter) {
+    setPreview(null);
+    setter();
   }
 
   function updateRange(i, field, value) {
@@ -2658,6 +2666,8 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
           action: "preview",
           skipDays: skip,
           extraBroadcastRanges: validRanges,
+          songsPerDay,
+          compact,
         }),
       });
       setPreview(out);
@@ -2682,6 +2692,8 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
           action: "apply",
           skipDays: skip,
           extraBroadcastRanges: validRanges,
+          songsPerDay,
+          compact,
         }),
       });
       const parts = [`곡 ${out.movedSongs}개(신청 ${out.movedRequests}건) 이동`];
@@ -2768,6 +2780,36 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
         <button style={styles.aiGhostButton} onClick={addRange}>
           기간 추가
         </button>
+
+        {/* ── 배치 규칙 ─────────────────────────────────────────────── */}
+        <div style={styles.modalSectionLabel}>배치 규칙</div>
+        <div style={styles.adjustRuleRow}>
+          <label style={styles.adjustRuleField}>
+            <span style={styles.aiFieldLabel}>하루에 몇 곡</span>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={songsPerDay}
+              onChange={(e) => setPlan(() => setSongsPerDay(Number(e.target.value) || 1))}
+              style={{ ...styles.aiInput, width: 90 }}
+            />
+          </label>
+          <label style={styles.adjustCompactRow}>
+            <input
+              type="checkbox"
+              checked={compact}
+              onChange={(e) => setPlan(() => setCompact(e.target.checked))}
+            />
+            <span>
+              <b>빈칸 없이 처음부터 다시 채우기</b>
+              <span style={styles.aiFieldHint}>
+                하루 1곡과 3곡이 뒤섞여 있으면 이걸 켜야 고르게 펴집니다.
+                <b> 곡이 예정보다 앞당겨질 수 있습니다</b> — 끄면 뒤로 미는 것만 합니다.
+              </span>
+            </span>
+          </label>
+        </div>
 
         {/* ── 건너뛸 날 ─────────────────────────────────────────────── */}
         <div style={styles.modalSectionLabel}>이 날은 방송 없음</div>
@@ -4324,6 +4366,29 @@ const styles = {
     borderRadius: 8,
     padding: "9px 12px",
     fontSize: 12.5,
+    cursor: "pointer",
+  },
+  adjustRuleRow: {
+    display: "flex",
+    gap: 16,
+    alignItems: "flex-start",
+    flexWrap: "wrap",
+    marginBottom: 4,
+  },
+  adjustRuleField: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 5,
+    flexShrink: 0,
+  },
+  adjustCompactRow: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 9,
+    flex: 1,
+    minWidth: 240,
+    fontSize: 13,
+    lineHeight: 1.6,
     cursor: "pointer",
   },
   adjustDayList: {
