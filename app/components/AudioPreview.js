@@ -4,13 +4,17 @@ import { useState, useRef, useEffect } from "react";
 
 // 30초 미리듣기 플레이어입니다.
 //
-// 기본 <audio controls>는 브라우저마다 생김새가 다르고, 특히 크롬에서는 흰색 알약 모양이라
-// 어두운 화면 위에서 카드보다 더 눈에 띄어 버립니다. 곡 정보가 주인공이어야 하는데
-// 재생 컨트롤이 시선을 다 가져가서, 같은 정보를 담되 화면 톤에 맞는 컨트롤을 직접 만들었습니다.
+// 기본 <audio controls>는 브라우저마다 생김새가 다르고 카드보다 더 눈에 띕니다.
+// 곡 정보가 주인공이어야 해서 화면 톤에 맞는 컨트롤을 직접 만들었습니다.
 
 // 목록에 미리듣기가 여러 개 있을 때 두 곡이 동시에 나오면 아무것도 못 듣게 됩니다.
 // 새로 재생을 시작한 플레이어가 직전 플레이어를 멈추도록 모듈 단위로 하나만 기억합니다.
 let currentlyPlaying = null;
+
+// 다른 탭으로 넘어갈 때 부릅니다. 안 보이는 화면에서 노래만 계속 나오면 끌 방법이 없습니다.
+export function pausePreview() {
+  currentlyPlaying?.pause();
+}
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -19,17 +23,12 @@ function formatTime(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-// variant="light"는 밝은 테마(학생 화면 / 방송부 화면)용입니다.
-// 재생/탐색 로직은 그대로 두고 색과 치수만 갈아끼웁니다 —
-// 로직을 복사해 두 벌로 만들면 한쪽만 고쳐지는 일이 반드시 생깁니다.
-//
 // 색은 --pl-* 토큰만 봅니다(globals.css). 학생 화면과 방송부 화면이
 // 각자 자기 팔레트로 그 토큰을 채우므로, 여기에는 어느 화면인지 안 적혀 있습니다.
 //
 // framed: 알약 테두리를 두를지. 학생 화면은 카드 안에 컨트롤 줄만 놓이는 디자인이라
 // 기본은 테두리 없음이고, 방송부 화면은 카드가 넓고 요소가 많아 테두리로 묶어 줍니다.
-export default function AudioPreview({ src, compact = false, variant = "dark", framed = false }) {
-  const light = variant === "light";
+export default function AudioPreview({ src, framed = false }) {
   const audioRef = useRef(null);
   const trackRef = useRef(null);
   const [playing, setPlaying] = useState(false);
@@ -116,8 +115,8 @@ export default function AudioPreview({ src, compact = false, variant = "dark", f
 
   if (failed) {
     return (
-      <div style={{ ...styles.failed, ...(light ? styles.failedLight : {}) }}>
-        미리듣기를 재생할 수 없습니다.
+      <div style={styles.failed}>
+        미리듣기 재생 불가
       </div>
     );
   }
@@ -126,9 +125,7 @@ export default function AudioPreview({ src, compact = false, variant = "dark", f
     <div
       style={{
         ...styles.wrap,
-        ...(compact ? styles.wrapCompact : {}),
-        ...(light ? styles.wrapLight : {}),
-        ...(light && framed ? styles.wrapLightFramed : {}),
+        ...(framed ? styles.wrapFramed : {}),
       }}
     >
       <audio
@@ -151,8 +148,7 @@ export default function AudioPreview({ src, compact = false, variant = "dark", f
         onClick={toggle}
         style={{
           ...styles.playButton,
-          ...(light ? styles.playButtonLight : {}),
-          ...(playing ? (light ? styles.playButtonLightActive : styles.playButtonActive) : {}),
+          ...(playing ? styles.playButtonActive : {}),
         }}
         aria-label={playing ? "미리듣기 일시정지" : "미리듣기 재생"}
       >
@@ -173,20 +169,18 @@ export default function AudioPreview({ src, compact = false, variant = "dark", f
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
-        style={{ ...styles.track, ...(light ? styles.trackLight : {}) }}
+        style={styles.track}
       >
-        <div style={{ ...styles.trackBase, ...(light ? styles.trackBaseLight : {}) }}>
+        <div style={styles.trackBase}>
           <div
             style={{
               ...styles.trackFill,
-              ...(light ? styles.trackFillLight : {}),
               width: `${progress}%`,
             }}
           />
           <div
             style={{
               ...styles.thumb,
-              ...(light ? styles.thumbLight : {}),
               left: `${progress}%`,
               opacity: playing || seeking || current > 0 ? 1 : 0,
             }}
@@ -194,14 +188,14 @@ export default function AudioPreview({ src, compact = false, variant = "dark", f
         </div>
       </div>
 
-      <span style={{ ...styles.time, ...(light ? styles.timeLight : {}) }}>
+      <span style={styles.time}>
         {/* 학생 화면은 시안대로 남은 시간 하나만. 방송부 화면은 가사를 확인하려고
             앞뒤로 넘겨 가며 듣는 자리라 "지금 어디"가 필요해서 경과/전체를 같이 둡니다. */}
-        {light && !framed ? (
+        {!framed ? (
           formatTime(duration ? duration - current : 0)
         ) : (
           <>
-            {formatTime(current)} <span style={styles.timeDim}>/ {formatTime(duration)}</span>
+            {formatTime(current)} / {formatTime(duration)}
           </>
         )}
       </span>
@@ -228,31 +222,14 @@ function PauseIcon() {
 }
 
 const styles = {
+  // 기본은 "상자 없음". 카드 안에 컨트롤 줄만 놓여야 곡 정보가 계속 주인공으로 남습니다.
   wrap: {
     display: "flex",
     alignItems: "center",
-    gap: 10,
-    background: "var(--ink)",
-    border: "1px solid var(--ink-line)",
-    borderRadius: 999,
-    padding: "6px 14px 6px 6px",
-  },
-  wrapCompact: {
-    padding: "5px 12px 5px 5px",
-    gap: 8,
-  },
-  // 밝은 테마의 기본값은 "상자 없음"입니다.
-  // 카드 안에 컨트롤 줄이 그대로 놓여야 곡 정보가 계속 주인공으로 남습니다.
-  wrapLight: {
-    background: "transparent",
-    border: "0",
-    borderRadius: 0,
-    padding: 0,
     gap: 9,
+    minWidth: 0,
   },
-  // 방송부 카드처럼 폭이 넓고 위아래로 요소가 많은 곳에서는
-  // 테두리로 한 번 묶어 줘야 "여기가 재생 영역"이라는 게 읽힙니다.
-  wrapLightFramed: {
+  wrapFramed: {
     background: "var(--pl-frame-bg)",
     border: "1px solid var(--pl-frame-border)",
     borderRadius: 999,
@@ -264,53 +241,32 @@ const styles = {
     width: 32,
     height: 32,
     borderRadius: "50%",
-    border: "none",
-    background: "var(--dawn)",
-    color: "var(--ink)",
+    background: "var(--pl-btn-bg)",
+    border: "1px solid var(--pl-btn-border)",
+    color: "var(--pl-btn-fg)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     cursor: "pointer",
     padding: 0,
-    transition: "transform 0.12s ease, filter 0.12s ease",
   },
   playButtonActive: {
-    // 재생 중일 때는 살짝 빛나게 해서 여러 카드 중 어느 게 나오는 중인지 바로 보이게 합니다.
-    boxShadow: "0 0 0 4px rgba(255,180,84,0.18)",
-  },
-  playButtonLight: {
-    width: 30,
-    height: 30,
-    background: "var(--pl-btn-bg)",
-    border: "1px solid var(--pl-btn-border)",
-    color: "var(--pl-btn-fg)",
-  },
-  playButtonLightActive: {
     background: "var(--pl-btn-on)",
     border: "1px solid var(--pl-btn-on)",
     color: "#fff",
   },
   track: {
     flex: 1,
-    minWidth: 40,
+    minWidth: 30,
     height: 20,
     display: "flex",
     alignItems: "center",
     cursor: "pointer",
     touchAction: "none", // 모바일에서 끌어서 탐색할 때 화면이 같이 스크롤되지 않도록
   },
-  trackLight: {
-    height: 16,
-    minWidth: 30,
-  },
   trackBase: {
     position: "relative",
     width: "100%",
-    height: 4,
-    borderRadius: 999,
-    background: "var(--ink-line)",
-  },
-  trackBaseLight: {
     height: 3,
     borderRadius: 2,
     background: "var(--pl-track)",
@@ -320,56 +276,33 @@ const styles = {
     left: 0,
     top: 0,
     height: "100%",
-    borderRadius: 999,
-    background: "var(--dawn)",
-  },
-  trackFillLight: {
-    background: "var(--pl-fill)",
     borderRadius: 2,
+    background: "var(--pl-fill)",
   },
   thumb: {
     position: "absolute",
     top: "50%",
-    width: 10,
-    height: 10,
-    marginLeft: -5,
+    width: 8,
+    height: 8,
+    marginLeft: -4,
     borderRadius: "50%",
-    background: "var(--dawn)",
-    border: "2px solid var(--ink)",
+    background: "var(--pl-fill)",
+    border: "2px solid #fff",
     transform: "translateY(-50%)",
     transition: "opacity 0.15s ease",
     pointerEvents: "none",
   },
-  thumbLight: {
-    width: 8,
-    height: 8,
-    marginLeft: -4,
-    background: "var(--pl-fill)",
-    border: "2px solid #fff",
-  },
   time: {
     flexShrink: 0,
+    fontFamily: "var(--pl-mono, monospace)",
     fontSize: 11,
-    color: "var(--paper)",
+    color: "var(--pl-time)",
     // 재생 중 숫자가 계속 바뀌는데 자리 폭이 흔들리면 옆 요소가 덜컹거려서 고정폭 숫자를 씁니다.
     fontVariantNumeric: "tabular-nums",
   },
-  timeDim: {
-    color: "var(--paper-dim)",
-  },
-  timeLight: {
-    fontFamily: "var(--pl-mono, monospace)",
-    fontSize: 10.5,
-    color: "var(--pl-time)",
-  },
   failed: {
-    fontSize: 12,
-    color: "var(--paper-dim)",
-    padding: "8px 0",
-  },
-  failedLight: {
     color: "var(--pl-time)",
     padding: "6px 0",
-    fontSize: 11.5,
+    fontSize: 12,
   },
 };

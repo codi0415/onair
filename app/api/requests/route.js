@@ -7,6 +7,7 @@ import { getWeeklyUsage, WEEKLY_LIMIT } from "@/lib/weeklyQuota";
 import { requireStudent } from "@/lib/studentAuth";
 import { verifyTrackToken } from "@/lib/trackToken";
 import { dedupeBySong } from "@/lib/songKey";
+import { kstDateKey } from "@/lib/kstWeek";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -186,12 +187,16 @@ export async function GET(request) {
   // ── 공개 목록 ─────────────────────────────────────────────────────────────
   // 방송 예정곡은 원래 모두에게 보여주는 정보입니다. 개인 식별 정보는 담기지 않습니다.
   if (scope === "upcoming") {
+    const today = kstDateKey();
     const { data, error } = await supabaseAdmin
       .from("song_requests")
       .select("id, title, artist, album_image_url, status, scheduled_date")
-      .in("status", ["approved", "scheduled"])
+      // 오늘 방송이 끝난 곡도 그날 하루는 남깁니다. 완료 처리하자마자 사라지면
+      // "오늘 아침에 나온 노래 뭐였지?"를 찾으러 온 학생이 아무것도 못 봅니다.
+      .or(`status.in.(approved,scheduled),and(status.eq.played,scheduled_date.eq.${today})`)
       .order("scheduled_date", { ascending: true, nullsFirst: false })
-      .order("created_at", { ascending: false })
+      // 같은 날 안에서는 먼저 신청한 곡이 앞. 방송부 화면과 같은 순서여야 합니다.
+      .order("created_at", { ascending: true })
       .limit(200);
 
     if (error) {
@@ -234,7 +239,7 @@ export async function GET(request) {
 
   const { data, error } = await supabaseAdmin
     .from("song_requests")
-    .select("id, title, artist, album_image_url, status, scheduled_date, reject_reason, created_at")
+    .select("id, itunes_track_id, title, artist, album_image_url, status, scheduled_date, reject_reason, created_at")
     .eq("student_id", studentId)
     .order("created_at", { ascending: false })
     .limit(200);

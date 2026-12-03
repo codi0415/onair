@@ -1,25 +1,5 @@
-/* 방송부 화면(/admin)용 — Space Grotesk / Manrope */
-@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap");
-/* 학생 화면(/)용 — IBM Plex Sans KR / IBM Plex Mono / Newsreader.
-   Gowun Batang은 "on air" 옆 제목의 한글 부분에만 쓰입니다(Newsreader에는 한글이 없음).
-   그래서 400 한 가지 굵기만 받습니다 — 한글 웹폰트는 굵기 하나가 곧 수백 KB입니다. */
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Gowun+Batang&display=swap");
-
-:root {
-  /* 색상: 새벽 방송실 컨셉 - 짙은 네이비에서 여명의 앰버로 */
-  --ink: #10151f;          /* 배경 - 짙은 새벽 네이비 */
-  --ink-soft: #1a2233;     /* 카드 배경 */
-  --ink-line: #2a3448;     /* 구분선 */
-  --ink-line-strong: #3c4a66; /* 구분선 - 마우스 오버 등 강조 상태 */
-  --paper: #eef1f6;        /* 본문 텍스트(밝은 회백) */
-  --paper-dim: #9aa5b8;    /* 보조 텍스트 */
-  --signal: #ff5a4e;       /* ON AIR 시그널 레드 */
-  --dawn: #ffb454;         /* 여명 앰버 - 포인트 */
-  --ok: #5fd0a7;           /* 승인/성공 */
-
-  --font-display: "Space Grotesk", sans-serif;
-  --font-body: "Manrope", sans-serif;
-}
+/* 글꼴은 app/layout.js의 <link>로 불러옵니다. 여기서 @import로 받으면
+   이 파일을 다 읽은 뒤에야 글꼴 요청이 시작돼 첫 화면이 그만큼 늦습니다. */
 
 * {
   box-sizing: border-box;
@@ -29,9 +9,9 @@ html,
 body {
   padding: 0;
   margin: 0;
-  background: var(--ink);
-  color: var(--paper);
-  font-family: var(--font-body);
+  background: #f1f4f7;
+  color: #171c22;
+  font-family: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -49,7 +29,7 @@ button {
 }
 
 button:not(:disabled):hover {
-  filter: brightness(1.1);
+  filter: brightness(0.96);
 }
 
 button:not(:disabled):active {
@@ -63,38 +43,12 @@ button:disabled {
 
 input {
   font-family: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-/* 입력칸은 포커스 시 테두리가 포인트 색으로 바뀌어 지금 어디에 쓰고 있는지 명확해집니다. */
-input:focus {
-  border-color: var(--dawn);
-}
-
-/* 카드: 마우스를 올리면 테두리만 살짝 밝아지도록 (배경까지 바뀌면 목록이 산만해짐) */
-.onair-card {
-  transition: border-color 0.15s ease, transform 0.15s ease;
-}
-
-.onair-card:hover {
-  border-color: var(--ink-line-strong);
-}
-
-::selection {
-  background: var(--signal);
-  color: white;
-}
-
-/* 어두운 배경에 기본 스크롤바가 흰색으로 뜨는 걸 맞춰줍니다. */
 * {
-  scrollbar-color: var(--ink-line) transparent;
+  scrollbar-color: #d3dae1 transparent;
   scrollbar-width: thin;
-}
-
-/* 접근성: 포커스 표시 */
-:focus-visible {
-  outline: 2px solid var(--dawn);
-  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -109,9 +63,11 @@ input:focus {
 /* ============================================================================
    학생 화면 (/) — 밝은 슬레이트 테마
    ----------------------------------------------------------------------------
-   방송부 화면(/admin)은 계속 어두운 테마입니다. 두 화면이 :root 변수를 공유하면
-   한쪽 색을 바꿀 때마다 다른 쪽이 같이 망가지므로, 학생 화면 토큰은 전부
-   .st-root 아래에만 둡니다.
+   방송부 화면과 같은 팔레트지만 정보 밀도가 달라 토큰은 따로 둡니다.
+   학생 화면 토큰은 전부 .st-root 아래에만 있습니다.
+
+   글자색은 전부 바탕(#f1f4f7) 위에서 대비 4.5:1 이상이어야 합니다.
+   더 흐린 색은 글자가 아니라 선과 장식에만 씁니다.
 
    레이아웃 전환(하단 탭 / 상단 탭 / 좌측 레일)을 JS 창 폭이 아니라 미디어 쿼리로
    하는 이유: 창 폭은 첫 렌더 때 알 수 없어서, JS로 고르면 휴대폰에서 데스크톱
@@ -127,17 +83,17 @@ input:focus {
   --st-line-3: #d3dae1;
   --st-ink: #171c22;
   --st-ink-2: #3b4753;
-  --st-dim: #5c6874;
-  --st-dim-2: #6c7885;
-  --st-mute: #8b97a3;
-  --st-mute-2: #93a0ac;
-  --st-faint: #a3aeb9;
-  --st-faint-2: #b3bdc7;
+  --st-dim: #4f5b67;
+  --st-dim-2: #586470;
+  --st-mute: #606c78;
+  --st-mute-2: #606c78;
+  --st-faint: #606c78;
+  --st-faint-2: #606c78;
   --st-rule: #e8edf1;
   --st-field: #fafcfd;
 
   /* 시그널은 초록 하나뿐입니다. 액션·ON AIR·승인 모두 이 색만 씁니다. */
-  --st-green: oklch(0.62 0.16 145);
+  --st-green: oklch(0.54 0.14 145);
   --st-green-deep: oklch(0.45 0.14 145);
   --st-green-soft: oklch(0.96 0.03 145);
   --st-red: oklch(0.58 0.16 25);
@@ -178,16 +134,22 @@ input:focus {
   text-wrap: pretty;
 }
 
-/* 스크롤을 끝까지 당겼을 때 뒤에서 어두운 body가 비치지 않도록. */
-body:has(.st-root) {
-  background: #f1f4f7;
-}
-
 .st-root input,
 .st-root button,
 .st-root textarea {
   font: inherit;
   color: inherit;
+}
+
+/* 입력칸은 테두리가 감싸는 상자(.st-field)에 있어서, 선택 표시도 그 상자에 줍니다. */
+.st-root .st-field:focus-within,
+.st-root .st-input:focus {
+  border-color: var(--st-green) !important;
+  box-shadow: 0 0 0 3px var(--st-green-soft);
+}
+.st-root input::placeholder {
+  color: var(--st-mute);
+  opacity: 1;
 }
 
 .st-root :focus-visible {
@@ -219,8 +181,11 @@ body:has(.st-root) {
 .st-pagetitle { display: none; }
 .st-headaccount { display: none; }
 .st-footcredit { display: none; }
+/* 휴대폰에는 레일도 헤더 계정 버튼도 없어서, 본문 끝에 계정 줄을 둡니다. */
+.st-mobileaccount { display: flex; }
 
 @media (min-width: 768px) {
+  .st-mobileaccount { display: none; }
   .st-barnav { display: none; }
   .st-topnav { display: flex; }
   .st-headaccount { display: inline-flex; }
@@ -397,12 +362,12 @@ body:has(.st-root) {
   --ad-line-strong: #d3dae1;
   --ad-ink: #171c22;
   --ad-ink-2: #3b4753;
-  --ad-dim: #5c6874;
-  --ad-mute: #8b97a3;
-  --ad-faint: #b3bdc7;
+  --ad-dim: #4f5b67;
+  --ad-mute: #606c78;
+  --ad-faint: #606c78;
 
   /* 학생 화면과 같은 원칙: 시그널은 초록 하나. 액션·승인·ON AIR 모두 이 색입니다. */
-  --ad-accent: oklch(0.62 0.16 145);
+  --ad-accent: oklch(0.54 0.14 145);
   --ad-accent-deep: oklch(0.45 0.14 145);
   --ad-accent-soft: oklch(0.96 0.03 145);
   --ad-on-accent: #fff;
@@ -429,44 +394,29 @@ body:has(.st-root) {
   --ad-serif: Newsreader, "Gowun Batang", serif;
 
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--ad-bg);
   color: var(--ad-ink);
   font-family: var(--ad-sans);
   -webkit-font-smoothing: antialiased;
 }
 
-/* 스크롤을 끝까지 당겼을 때 뒤에서 어두운 body가 비치지 않도록. */
-body:has(.ad-root) {
-  background: #f1f4f7;
-}
-
-.ad-root input,
-.ad-root button,
-.ad-root textarea,
-.ad-root select {
+/* :where로 우선순위를 낮춰, admin.css의 클래스가 글자 크기와 색을 정할 수 있게 합니다. */
+:where(.ad-root) :is(input, button, textarea, select) {
   font: inherit;
   color: inherit;
 }
 
-/* 전역 규칙(:root의 어두운 테마 기준)이 밝은 화면에 그대로 새는 것들을 되돌립니다. */
-.ad-root input:focus {
+.ad-root input:focus,
+.ad-root select:focus {
   border-color: var(--ad-accent);
+}
+.ad-root input::placeholder {
+  color: var(--ad-mute);
+  opacity: 1;
 }
 
 .ad-root :focus-visible {
   outline: 2px solid var(--ad-accent);
   outline-offset: 2px;
-}
-
-.ad-root ::selection {
-  background: var(--ad-accent-soft);
-  color: var(--ad-ink);
-}
-
-.ad-root * {
-  scrollbar-color: var(--ad-line-strong) transparent;
-}
-
-.ad-root .onair-card:hover {
-  border-color: var(--ad-line-strong);
 }

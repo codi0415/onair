@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import AudioPreview from "@/app/components/AudioPreview";
+import AudioPreview, { pausePreview } from "@/app/components/AudioPreview";
 import { songKey } from "@/lib/songKey";
 import { kstDateKey, kstWeekDays } from "@/lib/kstWeek";
 
@@ -292,7 +292,8 @@ export default function StudentPage() {
     );
   }
 
-  const upcomingCount = upcoming?.length ?? 0;
+  // 오늘 이미 나간 곡은 목록에는 남기지만 "예정" 개수에는 넣지 않습니다.
+  const upcomingCount = upcoming?.filter((r) => r.status !== "played").length ?? 0;
   const navItems = TABS.map((t) => ({
     ...t,
     active: t.key === tab,
@@ -306,7 +307,10 @@ export default function StudentPage() {
           ? String(upcomingCount)
           : ""
         : "",
-    go: () => setTab(t.key),
+    go: () => {
+      pausePreview();
+      setTab(t.key);
+    },
   }));
 
   const pageTitle = (TABS.find((t) => t.key === tab) || TABS[0]).label;
@@ -368,7 +372,7 @@ export default function StudentPage() {
                     style={styles.headAccount}
                     onClick={handleLogout}
                   >
-                    {session.studentId} · 나가기
+                    {session.studentId} · 로그아웃
                   </button>
                 )}
               </div>
@@ -377,9 +381,13 @@ export default function StudentPage() {
 
           <main className="st-main">
             <div className="st-mainwrap">
-              {tab === "search" && (
+              {/* 검색 탭은 다른 탭에 있을 때도 지우지 않고 숨깁니다.
+                  지우면 다녀올 때마다 검색어와 결과가 사라집니다. */}
+              <div hidden={tab !== "search"}>
                 <SearchTab
                   authed={authed}
+                  mine={mine}
+                  upcoming={upcoming}
                   quota={quota}
                   onQuota={setQuota}
                   onRequested={() => {
@@ -389,7 +397,7 @@ export default function StudentPage() {
                   flash={flash}
                   onNeedLogin={() => setGuest(false)}
                 />
-              )}
+              </div>
               {tab === "mine" && (
                 <MineTab
                   authed={authed}
@@ -402,6 +410,21 @@ export default function StudentPage() {
               {tab === "upcoming" && (
                 <UpcomingTab requests={upcoming} error={upcomingError} mine={authed ? mine : null} />
               )}
+
+              <div className="st-mobileaccount" style={styles.mobileAccount}>
+                {authed ? (
+                  <>
+                    <span style={styles.railAccountId}>
+                      {session.studentId}@{domain}
+                    </span>
+                    <button style={styles.mobileAccountButton} onClick={handleLogout}>
+                      로그아웃
+                    </button>
+                  </>
+                ) : (
+                  <span>로그인하지 않고 둘러보는 중입니다</span>
+                )}
+              </div>
 
               <div className="st-footcredit" style={styles.footCredit}>
                 <span>ON AIR · USHS</span>
@@ -578,7 +601,7 @@ function LoginScreen({ config, onLoggedIn, onBrowse }) {
             <label htmlFor="st-sid" style={styles.fieldLabel}>
               학번
             </label>
-            <div style={styles.sidField}>
+            <div className="st-field" style={styles.sidField}>
               <input
                 id="st-sid"
                 value={studentId}
@@ -591,7 +614,7 @@ function LoginScreen({ config, onLoggedIn, onBrowse }) {
               />
               <span style={styles.sidSuffix}>@{domain}</span>
             </div>
-            <div style={styles.fieldMessage}>{error || ""}</div>
+            <div style={styles.fieldMessage} role="alert">{error || ""}</div>
             <button style={styles.primaryButton} disabled={busy} onClick={onIdEnter}>
               {busy ? "확인 중…" : mode === "email" ? "코드 받기" : "로그인"}
             </button>
@@ -601,7 +624,7 @@ function LoginScreen({ config, onLoggedIn, onBrowse }) {
             <label htmlFor="st-code" style={styles.fieldLabel}>
               메일로 받은 6자리
             </label>
-            <div style={styles.sidField}>
+            <div className="st-field" style={styles.sidField}>
               <input
                 id="st-code"
                 value={code}
@@ -614,7 +637,7 @@ function LoginScreen({ config, onLoggedIn, onBrowse }) {
                 style={{ ...styles.sidInput, letterSpacing: "0.34em", textAlign: "center" }}
               />
             </div>
-            <div style={styles.fieldMessage}>{error || ""}</div>
+            <div style={styles.fieldMessage} role="alert">{error || ""}</div>
             <button
               style={styles.primaryButton}
               disabled={busy || code.length !== 6}
@@ -715,7 +738,7 @@ function Rail({ navItems, quota, authed, studentId, domain, onLogout, onLogin })
                 {studentId}@{domain}
               </span>
               <button style={styles.railAccountButton} onClick={onLogout}>
-                나가기
+                로그아웃
               </button>
             </>
           ) : (
@@ -801,7 +824,7 @@ function SignInPrompt({ what, onNeedLogin }) {
 // 곡 신청
 // ---------------------------------------------------------------------------
 
-function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) {
+function SearchTab({ authed, mine, upcoming, quota, onQuota, onRequested, flash, onNeedLogin }) {
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [results, setResults] = useState([]);
@@ -938,6 +961,13 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
     if (ok) setAppliedIds((prev) => new Set(prev).add(track.itunesTrackId));
   }
 
+  // 예전에 신청해서 아직 처리 중인 곡도 "신청됨"으로 보여줍니다.
+  const openIds = new Set(
+    (mine || [])
+      .filter((r) => ["pending", "approved", "scheduled"].includes(r.status))
+      .map((r) => r.itunes_track_id)
+  );
+
   const outOfQuota = quota ? quota.remaining <= 0 : false;
   const searched = submittedQuery.length > 0;
   const visible = results.slice(0, visibleCount);
@@ -945,8 +975,7 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
   return (
     <section>
       <div style={styles.searchRow}>
-        <div style={styles.searchField}>
-          <span style={styles.searchSlash}>/</span>
+        <div className="st-field" style={styles.searchField}>
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -973,7 +1002,7 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
             ? "검색 중…"
             : searched
             ? `검색 결과 ${results.length}곡`
-            : "곡 제목이나 가수를 검색해 보세요"}
+            : "가수명과 곡 제목을 함께 쓰면 더 잘 찾아집니다"}
         </span>
         {outOfQuota && <span style={styles.outNote}>이번 주 신청을 모두 사용했습니다</span>}
       </div>
@@ -996,7 +1025,7 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
         <div className="st-results">
           {visible.map((track) => {
             const applying = applyingId === track.itunesTrackId;
-            const applied = appliedIds.has(track.itunesTrackId);
+            const applied = appliedIds.has(track.itunesTrackId) || openIds.has(track.itunesTrackId);
             const off = applied || outOfQuota || applying;
             return (
               <div
@@ -1018,7 +1047,7 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
                   {track.explicit ? (
                     <span style={styles.previewNote}>19금 표시 곡 · 미리듣기 없음</span>
                   ) : track.previewUrl ? (
-                    <AudioPreview src={track.previewUrl} variant="light" />
+                    <AudioPreview src={track.previewUrl} />
                   ) : (
                     <span style={styles.previewNote}>미리듣기 없음</span>
                   )}
@@ -1059,12 +1088,7 @@ function SearchTab({ authed, quota, onQuota, onRequested, flash, onNeedLogin }) 
       )}
 
       {!loading && !searched && (
-        <div style={styles.emptyCard}>
-          <p style={styles.emptyTitle}>어떤 곡으로 아침을 열까요?</p>
-          <p style={styles.emptyText}>
-            국내 힙합은 <b>가수명 + 곡 제목</b>으로 검색하면 더 잘 찾아집니다.
-          </p>
-        </div>
+        <NextBroadcast requests={upcoming} />
       )}
 
       {/* 직접 등록 진입점. 시안 1a 확정안대로 검색 상단이 아니라 결과 맨 아래에 둡니다. */}
@@ -1119,6 +1143,7 @@ function ManualForm({ onSubmit, onClose, busy }) {
             onChange={(e) => setTitle(e.target.value)}
             maxLength={MAX_SONG_TEXT_LENGTH}
             placeholder="예: 곡예사"
+            className="st-input"
             style={styles.manualInput}
           />
         </label>
@@ -1130,6 +1155,7 @@ function ManualForm({ onSubmit, onClose, busy }) {
             onKeyDown={(e) => e.key === "Enter" && !busy && submit()}
             maxLength={MAX_SONG_TEXT_LENGTH}
             placeholder="예: 아티스트명"
+            className="st-input"
             style={styles.manualInput}
           />
         </label>
@@ -1234,7 +1260,61 @@ function MineTab({ authed, quota, requests, error, onNeedLogin }) {
 // 방송 예정곡
 // ---------------------------------------------------------------------------
 
+// 날짜가 잡힌 곡을 날짜별로. 지난 날짜(완료 처리가 밀린 곡)는 이미 나간 방송이라 뺍니다.
+function broadcastDays(requests) {
+  const todayKey = kstDateKey();
+  const byDate = new Map();
+  for (const r of requests || []) {
+    if (!r.scheduledDate || r.scheduledDate < todayKey) continue;
+    if (!byDate.has(r.scheduledDate)) byDate.set(r.scheduledDate, []);
+    byDate.get(r.scheduledDate).push(r);
+  }
+  return [...byDate.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, songs]) => ({ date, songs }));
+}
+
+// 검색 전 첫 화면. 오늘 방송이 있으면 오늘, 없으면 가장 가까운 방송일을 보여줍니다.
+function NextBroadcast({ requests }) {
+  const next = broadcastDays(requests)[0];
+  if (!next) {
+    return (
+      <div style={styles.emptyCard}>
+        <p style={styles.emptyTitle}>어떤 곡으로 아침을 열까요?</p>
+        <p style={styles.emptyText}>듣고 싶은 노래를 검색해 신청해 보세요.</p>
+      </div>
+    );
+  }
+  const isToday = next.date === kstDateKey();
+  return (
+    <section style={styles.nextCard}>
+      <div style={styles.nextHead}>
+        <h2 style={styles.nextTitle}>{isToday ? "오늘의 기상곡" : "다음 기상곡"}</h2>
+        <span style={styles.nextDate}>
+          {monthDay(next.date)} {weekdayOf(next.date)}요일
+        </span>
+      </div>
+      <div style={styles.nextSongs}>
+        {next.songs.map((s) => (
+          <div key={s.id} style={styles.nextSong}>
+            <Art src={s.albumImageUrl} title={s.title} size="st-art" />
+            <div style={{ minWidth: 0 }}>
+              <div style={styles.nextSongTitle}>{s.title}</div>
+              <div style={styles.scheduleArtist}>{s.artist}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// 한 번에 다 펼치면 휴대폰에서 화면 열 개 길이가 됩니다. 이 만큼만 먼저 보여줍니다.
+const FIRST_DAYS = 5;
+
 function UpcomingTab({ requests, error, mine }) {
+  const [showAll, setShowAll] = useState(false);
+  const [showUndated, setShowUndated] = useState(false);
   if (error) {
     return <div style={{ ...styles.emptyCard, borderColor: "var(--st-red)" }}>{error}</div>;
   }
@@ -1253,21 +1333,13 @@ function UpcomingTab({ requests, error, mine }) {
   const myKeys = new Set((mine || []).map((r) => songKey(r.title, r.artist)));
   const todayKey = kstDateKey();
 
-  // 날짜별로 묶습니다. 아직 날짜가 안 잡힌 승인곡(approved)은 맨 뒤에 따로 모읍니다.
-  const byDate = new Map();
-  const undated = [];
-  for (const r of requests) {
-    if (!r.scheduledDate) {
-      undated.push(r);
-      continue;
-    }
-    if (!byDate.has(r.scheduledDate)) byDate.set(r.scheduledDate, []);
-    byDate.get(r.scheduledDate).push(r);
-  }
-  const days = [...byDate.keys()].sort();
+  // 아직 날짜가 안 잡힌 승인곡(approved)은 맨 뒤에 따로 모읍니다.
+  const undated = requests.filter((r) => !r.scheduledDate);
+  const days = broadcastDays(requests);
+  const shownDays = showAll ? days : days.slice(0, FIRST_DAYS);
 
-  const Song = ({ s }) => (
-    <div className="st-card-hover" style={styles.scheduleCard}>
+  const renderSong = (s) => (
+    <div key={s.id} className="st-card-hover" style={styles.scheduleCard}>
       <Art src={s.albumImageUrl} title={s.title} size="st-art-sm" />
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={styles.scheduleTitle}>{s.title}</div>
@@ -1279,8 +1351,7 @@ function UpcomingTab({ requests, error, mine }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-      {days.map((date) => {
-        const songs = byDate.get(date);
+      {shownDays.map(({ date, songs }) => {
         const isToday = date === todayKey;
         return (
           <section key={date}>
@@ -1304,13 +1375,17 @@ function UpcomingTab({ requests, error, mine }) {
               <span style={styles.dayCount}>{songs.length}곡</span>
             </div>
             <div className="st-schedule-grid">
-              {songs.map((s) => (
-                <Song key={s.id} s={s} />
-              ))}
+              {songs.map(renderSong)}
             </div>
           </section>
         );
       })}
+
+      {days.length > shownDays.length && (
+        <button style={{ ...styles.moreButton, marginTop: 0 }} onClick={() => setShowAll(true)}>
+          이후 {days.length - shownDays.length}일 더 보기
+        </button>
+      )}
 
       {undated.length > 0 && (
         <section>
@@ -1320,11 +1395,16 @@ function UpcomingTab({ requests, error, mine }) {
             <span style={styles.dayRule} />
             <span style={styles.dayCount}>{undated.length}곡</span>
           </div>
-          <div className="st-schedule-grid">
-            {undated.map((s) => (
-              <Song key={s.id} s={s} />
-            ))}
-          </div>
+          {showUndated ? (
+            <div className="st-schedule-grid">{undated.map(renderSong)}</div>
+          ) : (
+            <button
+              style={{ ...styles.moreButton, marginTop: 0 }}
+              onClick={() => setShowUndated(true)}
+            >
+              {undated.length}곡 보기
+            </button>
+          )}
         </section>
       )}
     </div>
@@ -1577,6 +1657,25 @@ const styles = {
     color: "var(--st-faint)",
   },
 
+  mobileAccount: {
+    marginTop: 28,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    fontSize: 12.5,
+    color: "var(--st-mute)",
+  },
+  mobileAccountButton: {
+    flexShrink: 0,
+    border: "1px solid var(--st-line-3)",
+    background: "var(--st-surface)",
+    borderRadius: 999,
+    padding: "0 16px",
+    minHeight: 40,
+    fontSize: 13,
+    cursor: "pointer",
+  },
+
   // ---------- 레일 ----------
   railLogo: {
     display: "flex",
@@ -1682,12 +1781,6 @@ const styles = {
     border: "1px solid var(--st-line-2)",
     borderRadius: 12,
     padding: "0 14px",
-  },
-  searchSlash: {
-    fontFamily: "var(--st-mono)",
-    fontSize: 13,
-    color: "var(--st-faint)",
-    flexShrink: 0,
   },
   searchInput: {
     flex: 1,
@@ -2024,6 +2117,48 @@ const styles = {
     wordBreak: "keep-all",
     overflowWrap: "break-word",
     lineHeight: 1.6,
+  },
+
+  // ---------- 오늘/다음 기상곡 ----------
+  nextCard: {
+    background: "var(--st-surface)",
+    border: "1px solid var(--st-line)",
+    borderRadius: 14,
+    padding: 20,
+  },
+  nextHead: {
+    display: "flex",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: 12,
+    flexWrap: "wrap",
+    marginBottom: 16,
+  },
+  nextTitle: {
+    margin: 0,
+    fontFamily: "var(--st-serif)",
+    fontWeight: 400,
+    fontSize: 23,
+  },
+  nextDate: {
+    fontSize: 13,
+    color: "var(--st-mute)",
+  },
+  nextSongs: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 14,
+  },
+  nextSong: {
+    display: "flex",
+    alignItems: "center",
+    gap: 14,
+    minWidth: 0,
+  },
+  nextSongTitle: {
+    fontSize: 16,
+    fontWeight: 600,
+    overflowWrap: "anywhere",
   },
 
   // ---------- 방송 예정곡 ----------

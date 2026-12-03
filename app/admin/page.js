@@ -1,96 +1,45 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, Children } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { classifyDate } from "@/lib/schoolCalendar";
 import { AI_PRESETS } from "@/lib/aiPresets";
-import AudioPreview from "@/app/components/AudioPreview";
+import { groupBySong, dedupeBySong } from "@/lib/songKey";
 import {
-  songKey,
-  groupBySong,
-  dedupeBySong,
-  buildBroadcastIndex,
-  findRebroadcasts,
-} from "@/lib/songKey";
-
-const FILTERS = [
-  { key: "pending", label: "검토 대기" },
-  { key: "approved", label: "승인됨" },
-  { key: "scheduled", label: "예정" },
-  { key: "rejected", label: "반려됨" },
-  { key: "played", label: "방송 완료" },
-  { key: "all", label: "전체" },
-];
+  SortSelect,
+  WEEKDAYS,
+  friendlyDate,
+  localDateKey,
+  relativeDayLabel,
+  sameSongIds,
+  sortGroups,
+  useEscape,
+} from "./shared";
+import Home from "./Home";
+import Review from "./Review";
+import ScheduleList from "./ScheduleList";
+import "./admin.css";
 
 // 비밀번호를 브라우저에 저장하지 않습니다.
 // 예전에는 sessionStorage에 평문으로 뒀는데, JS가 읽을 수 있어 XSS 한 번이면 그대로 유출됐습니다.
 // 지금은 로그인 시 서버가 httpOnly 쿠키를 심어주고, 그 쿠키는 JS가 아예 못 읽습니다.
 
-// 곡 묶음 정렬 기준. 목록 탭과 달력 배정 창에서 같은 옵션을 씁니다.
-// 기본값을 "등록순"으로 둔 이유: 먼저 신청한 곡이 먼저 배정되는 게 학생 입장에서 공평합니다.
-// 가로로 정보를 펼치는 화면입니다. 목록·폼 화면까지 넓히면 한 줄이 길어져 오히려 읽기 나빠집니다.
-const WIDE_VIEWS = new Set(["dashboard", "queue", "calendar"]);
-
-const SORT_OPTIONS = [
-  { key: "oldest", label: "등록순" },
-  { key: "popular", label: "인기순" },
-  { key: "recent", label: "최신순" },
-  { key: "title", label: "곡명순" },
-];
-
-function sortGroups(groups, sortKey) {
-  const first = (g) => new Date(g[0].created_at).getTime();
-  const sorted = [...groups];
-  switch (sortKey) {
-    case "popular":
-      // 신청자 많은 순. 같은 인원이면 먼저 신청된 곡이 앞으로.
-      sorted.sort((a, b) => b.length - a.length || first(a) - first(b));
-      break;
-    case "recent":
-      sorted.sort((a, b) => first(b) - first(a));
-      break;
-    case "title":
-      sorted.sort((a, b) => (a[0].title || "").localeCompare(b[0].title || "", "ko"));
-      break;
-    case "oldest":
-    default:
-      sorted.sort((a, b) => first(a) - first(b));
-  }
-  return sorted;
-}
-
-function SortBar({ value, onChange, label = "정렬" }) {
-  return (
-    <div style={styles.sortBar}>
-      <span style={styles.sortLabel}>{label}</span>
-      {SORT_OPTIONS.map((o) => (
-        <button
-          key={o.key}
-          onClick={() => onChange(o.key)}
-          style={{
-            ...styles.sortButton,
-            ...(value === o.key ? styles.sortButtonActive : {}),
-          }}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 // 서버 쪽 상한과 같은 값입니다. 여기서 미리 막아야 방송부가 길게 써 놓고
 // 저장 버튼을 누른 뒤에야 거절당하는 일이 없습니다.
-const MAX_TEXT_LENGTH = 200; // 곡명/아티스트/반려 사유/담당자
+const MAX_TEXT_LENGTH = 200; // 곡명/아티스트/담당자
 const MAX_KEYWORD_LENGTH = 100; // 비속어 사전 키워드
 
-// 반려 사유 프리셋. 학생에게 메일로 그대로 나가는 문구라 존댓말/완결된 문장으로 씁니다.
-const REJECT_PRESETS = [
-  "가사에 부적절한 표현이 있습니다",
-  "아침 방송 분위기와 맞지 않습니다",
-  "최근에 이미 방송된 곡입니다",
-  "음원을 확인할 수 없어 검토가 어렵습니다",
-  "신청이 몰려 이번에는 반영하지 못했습니다",
+const TABS = [
+  { key: "home", label: "홈" },
+  { key: "review", label: "신청 검토" },
+  { key: "schedule", label: "방송 일정" },
+  { key: "settings", label: "설정" },
+];
+const SETTINGS_TABS = [
+  { key: "manual", label: "곡 직접 등록" },
+  { key: "ai", label: "AI 자동심사" },
+  { key: "blocklist", label: "비속어 사전" },
+  { key: "danger", label: "데이터 삭제" },
 ];
 
 export default function AdminPage() {
@@ -170,11 +119,8 @@ export default function AdminPage() {
     return (
       <div className="ad-root" style={styles.loginPage}>
         <div style={styles.loginCard}>
-          <div style={styles.onAirBadge}>
-            <span style={styles.onAirDot} />
-            ON AIR · 방송부
-          </div>
-          <h1 style={styles.loginTitle}>방송부 관리 페이지</h1>
+          <div className="ad-logo">on air</div>
+          <h1 style={styles.loginTitle}>방송부 관리</h1>
           <input
             type="password"
             autoComplete="current-password"
@@ -182,6 +128,7 @@ export default function AdminPage() {
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !busy && tryLogin()}
             placeholder="방송부 비밀번호"
+            aria-label="방송부 비밀번호"
             style={styles.loginInput}
           />
           {authError && <p style={styles.errorText}>{authError}</p>}
@@ -193,10 +140,18 @@ export default function AdminPage() {
     );
   }
 
-  return <Dashboard onAuthFail={handleAuthFail} />;
+  return (
+    <Dashboard
+      onAuthFail={handleAuthFail}
+      onLogout={() => {
+        setAuthError(null);
+        setAuthed(false);
+      }}
+    />
+  );
 }
 
-function Dashboard({ onAuthFail }) {
+function Dashboard({ onAuthFail, onLogout }) {
   const isMobile = useIsMobile();
   const [filter, setFilter] = useState("pending");
   const [requests, setRequests] = useState(null);
@@ -204,10 +159,14 @@ function Dashboard({ onAuthFail }) {
   const [calendar, setCalendar] = useState(null);
   // AI 사전심사: 곡 키 -> {verdict, reason}. 카드에 배지로 붙습니다.
   const [screening, setScreening] = useState(null);
-  // 방송부가 들어오자마자 "지금 뭘 해야 하는지"부터 보이도록 대시보드를 첫 화면으로 둡니다.
-  const [view, setView] = useState("dashboard"); // "dashboard" | "queue" | "list" | "calendar" | "manual" | "ai" | "blocklist" | "danger"
+  const [view, setView] = useState("home");
+  const [scheduleMode, setScheduleMode] = useState("list"); // "list" | "calendar"
+  const [settingsTab, setSettingsTab] = useState("manual");
   const [loadError, setLoadError] = useState(null);
-  const [listSort, setListSort] = useState("oldest"); // 목록 탭 정렬 기준
+  const [toast, setToast] = useState(null); // { text, undo }
+  const toastTimer = useRef(null);
+  // 여러 건을 저장하는 중에 10초 새로고침이 끼어들면 처리한 곡이 잠깐 되살아나 보입니다.
+  const savingRef = useRef(0);
 
   // 방송부 화면의 모든 요청이 거치는 공통 fetch.
   // 인증 헤더를 직접 붙이지 않습니다 — httpOnly 쿠키가 브라우저에 의해 자동으로 실려 갑니다.
@@ -246,7 +205,9 @@ function Dashboard({ onAuthFail }) {
   const loadRequests = useCallback(async () => {
     try {
       const data = await adminFetch("/api/admin/requests");
-      setRequests(data.requests || []);
+      if (savingRef.current > 0) return;
+      // 서버는 최신순으로 줍니다. 화면은 전부 "먼저 신청한 곡이 앞"으로 통일합니다.
+      setRequests([...(data.requests || [])].reverse());
       setLoadError(null);
     } catch (err) {
       setLoadError(err.message);
@@ -311,1226 +272,275 @@ function Dashboard({ onAuthFail }) {
     return () => clearInterval(interval);
   }, [loadRequests, loadBlocklist, loadScreening, loadCalendar]);
 
-  // 같은 곡을 여러 학생이 신청한 경우 한 카드로 묶여 있으므로, 처리도 그 그룹 전체에 적용합니다.
-  // 신청자마다 각각 결과 메일을 받아야 하니 건별로 PATCH를 보냅니다(보통 1~3건).
-  async function updateRequests(ids, payload) {
-    const list = Array.isArray(ids) ? ids : [ids];
+  function showToast(text, undo = null) {
+    clearTimeout(toastTimer.current);
+    setToast({ text, undo });
+    toastTimer.current = setTimeout(() => setToast(null), undo ? 8000 : 4000);
+  }
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  // [{ id, payload }]를 차례로 저장하고 실패한 건의 사유를 돌려줍니다.
+  // 신청자마다 각각 결과 메일을 받아야 하니 건별로 PATCH를 보냅니다.
+  async function saveAll(changes) {
     const failed = [];
-    for (const id of list) {
+    savingRef.current += 1;
+    for (const { id, payload } of changes) {
       try {
         await adminFetch(`/api/admin/requests/${id}`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
       } catch (err) {
         failed.push(err.message);
       }
     }
+    savingRef.current -= 1;
+    await loadRequests();
     // 실패했는데 성공한 것처럼 목록만 새로고침되면 방송부가 처리됐다고 착각합니다.
-    setLoadError(
-      failed.length
-        ? `${list.length}건 중 ${failed.length}건 처리 실패: ${failed[0]}`
-        : null
+    if (failed.length) {
+      showToast(`${changes.length}건 중 ${failed.length}건 처리 실패: ${failed[0]}`);
+    }
+    return failed;
+  }
+
+  // 같은 곡을 여러 학생이 신청했으면 ids에 전원이 들어옵니다. 처리도 전원에게 적용합니다.
+  async function updateRequests(ids, payload, message = "저장했습니다") {
+    const before = (requests || []).filter((r) => ids.includes(r.id));
+    // 누르는 즉시 화면에 반영하고, 서버 저장이 끝나면 실제 값으로 다시 맞춥니다.
+    setRequests((prev) =>
+      (prev || []).map((r) =>
+        ids.includes(r.id)
+          ? {
+              ...r,
+              status: payload.status ?? r.status,
+              scheduled_date:
+                payload.scheduledDate === undefined ? r.scheduled_date : payload.scheduledDate,
+              reject_reason:
+                payload.rejectReason === undefined ? r.reject_reason : payload.rejectReason,
+            }
+          : r
+      )
     );
-    loadRequests();
+
+    const failed = await saveAll(ids.map((id) => ({ id, payload })));
+    if (failed.length) return;
+
+    showToast(message, async () => {
+      setToast(null);
+      const undone = await saveAll(
+        before.map((r) => ({
+          id: r.id,
+          payload: {
+            status: r.status,
+            scheduledDate: r.scheduled_date ?? null,
+            rejectReason: r.reject_reason || "",
+            notify: false,
+          },
+        }))
+      );
+      if (undone.length) return;
+      // 승인·반려는 결과 메일이 이미 나갔을 수 있습니다.
+      const mailed = payload.status === "approved" || payload.status === "rejected";
+      showToast(
+        mailed && payload.notify !== false
+          ? "되돌렸습니다. 이미 보낸 결과 메일은 취소되지 않습니다."
+          : "되돌렸습니다"
+      );
+    });
   }
 
   async function deleteRequests(ids) {
-    const list = Array.isArray(ids) ? ids : [ids];
     const failed = [];
-    for (const id of list) {
+    for (const id of ids) {
       try {
         await adminFetch(`/api/admin/requests/${id}`, { method: "DELETE" });
       } catch (err) {
         failed.push(err.message);
       }
     }
-    setLoadError(failed.length ? `삭제 실패: ${failed[0]}` : null);
+    showToast(failed.length ? `삭제 실패: ${failed[0]}` : "삭제했습니다");
     loadRequests();
   }
 
-  const filtered =
-    requests === null
-      ? null
-      : filter === "all"
-      ? requests
-      : requests.filter((r) => r.status === filter);
-
-  // 같은 곡을 신청한 건들을 한 묶음으로. 방송은 한 번만 나가므로 카드도 하나여야 합니다.
-  const groups = filtered === null ? null : sortGroups(groupBySong(filtered), listSort);
-
-  // 이미 방송된 곡 색인. 필터와 무관하게 **전체** 신청에서 만들어야
-  // "검토 대기"만 보고 있어도 과거 방송과 겹치는지 알 수 있습니다.
-  const todayKey = localDateKey(new Date());
-  const broadcastIndex =
-    requests === null ? new Map() : buildBroadcastIndex(requests, todayKey);
-
-  const TABS = [
-    { key: "dashboard", label: "대시보드" },
-    { key: "queue", label: "방송 순서" },
-    { key: "list", label: "목록" },
-    { key: "calendar", label: "달력" },
-    { key: "manual", label: "곡 직접 등록" },
-    { key: "ai", label: "AI 자동심사" },
-    { key: "blocklist", label: "비속어 사전" },
-    { key: "danger", label: "데이터 관리" },
-  ];
-
-  // 대시보드에서 "검토 대기 12건" 같은 항목을 누르면 목록 탭으로 넘어가면서
-  // 해당 필터가 바로 걸리도록 합니다. 한 번 더 찾아 들어갈 필요가 없게.
-  function goToList(nextFilter) {
-    setFilter(nextFilter);
-    setView("list");
+  // 홈의 "할 일"에서 해당 탭의 해당 화면으로 바로 보냅니다.
+  function go(nextView, detail) {
+    if (nextView === "review" && detail) setFilter(detail);
+    if (nextView === "schedule") setScheduleMode(detail || "list");
+    if (nextView === "settings" && detail) setSettingsTab(detail);
+    setView(nextView);
+    window.scrollTo(0, 0);
   }
+
+  async function logout() {
+    try {
+      await fetch("/api/admin/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    } finally {
+      onLogout();
+    }
+  }
+
+  const todayKey = localDateKey(new Date());
 
   return (
     <div className="ad-root">
-    <div
-      style={{
-        ...styles.page,
-        padding: isMobile ? "20px 12px 60px" : "30px 20px 60px",
-      }}
-    >
-      <header
-        style={{
-          ...styles.dashHeader,
-          flexDirection: isMobile ? "column" : "row",
-          alignItems: isMobile ? "flex-start" : "center",
-        }}
-      >
-        <div style={styles.onAirBadge}>
-          <span style={styles.onAirDot} />
-          ON AIR · 방송부 관리
-        </div>
-        {/* 탭이 7개라 좁은 폭에서는 반드시 두 줄이 됩니다.
-            rowGap이 없으면 줄바꿈된 버튼이 위 줄에 딱 붙어 겹쳐 보입니다. */}
-        <div style={styles.tabRow}>
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              style={{ ...styles.linkButton, ...(view === t.key ? styles.linkButtonActive : {}) }}
-              onClick={() => setView(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
-          {/* 공용 PC에서 자리를 뜰 때 세션을 즉시 끊을 수단이 필요합니다.
-              쿠키를 서버에서 지우므로, 브라우저를 닫지 않아도 로그아웃됩니다. */}
-          <button
-            style={{ ...styles.linkButton, color: "var(--ad-red)" }}
-            onClick={async () => {
-              try {
-                // 이 호출은 지금까지 Content-Type이 없어 middleware에서 415로 막혔습니다.
-                // finally에서 화면만 로그아웃시켜 통과한 것처럼 보였지만
-                // 서버 쿠키는 그대로 살아 있었습니다.
-                await fetch("/api/admin/logout", {
-                  method: "POST",
-                  credentials: "same-origin",
-                  headers: { "Content-Type": "application/json" },
-                  body: "{}",
-                });
-              } finally {
-                onAuthFail();
-              }
-            }}
-          >
+      <header className="ad-top">
+        <div className="ad-topin">
+          <span className="ad-logo">on air</span>
+          <nav className="ad-nav">
+            {TABS.map((t) => (
+              <button
+                key={t.key}
+                aria-current={view === t.key ? "page" : undefined}
+                onClick={() => go(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+          <button className="ad-link ad-push" onClick={logout}>
             로그아웃
           </button>
         </div>
       </header>
 
-      {loadError && (
-        <div style={{ ...styles.messageBox, border: "1px solid var(--ad-red)", color: "var(--ad-red)" }}>
-          {loadError}
-        </div>
-      )}
-
-      {/* 폭이 좁아지는 건 여기부터입니다. 헤더(탭 줄)는 위에서 항상 같은 폭을 씁니다 —
-          탭마다 메뉴바가 접혔다 펴졌다 하면 누르려던 버튼이 자리를 옮깁니다. */}
-      <div style={{ maxWidth: WIDE_VIEWS.has(view) ? "none" : 760, margin: "0 auto" }}>
-
-      {view === "dashboard" && (
-        <DashboardOverview
-          requests={requests}
-          onUpdate={updateRequests}
-          onGoToList={goToList}
-          onGoToView={setView}
-          isMobile={isMobile}
-          screening={screening}
-        />
-      )}
-
-      {view === "ai" && (
-        <AiScreeningView
-          adminFetch={adminFetch}
-          screening={screening}
-          onReload={loadScreening}
-          isMobile={isMobile}
-        />
-      )}
-
-      {view === "blocklist" && (
-        <BlocklistManager blocklist={blocklist} adminFetch={adminFetch} onChange={loadBlocklist} />
-      )}
-
-      {view === "queue" && (
-        <BroadcastQueue
-          requests={requests}
-          onUpdate={updateRequests}
-          onGoToView={setView}
-          isMobile={isMobile}
-          overrides={calendar?.overrides}
-        />
-      )}
-
-      {view === "calendar" && (
-        <CalendarView
-          requests={requests || []}
-          onUpdate={updateRequests}
-          isMobile={isMobile}
-          todayKey={todayKey}
-          calendar={calendar}
-          adminFetch={adminFetch}
-          onCalendarChange={async () => {
-            await loadCalendar();
-            await loadRequests();
-          }}
-        />
-      )}
-
-      {view === "danger" && (
-        <DangerZone adminFetch={adminFetch} onChange={loadRequests} />
-      )}
-
-      {view === "manual" && (
-        <ManualAddForm
-          adminFetch={adminFetch}
-          onAdded={() => {
-            loadRequests();
-            setView("list");
-            setFilter("approved");
-          }}
-        />
-      )}
-
-      {view === "list" && (
-        <>
-          <nav style={styles.filterRow}>
-            {FILTERS.map((f) => (
-              <button
-                key={f.key}
-                onClick={() => setFilter(f.key)}
-                style={{
-                  ...styles.filterButton,
-                  ...(filter === f.key ? styles.filterButtonActive : {}),
-                }}
-              >
-                {f.label}
-                {requests && f.key !== "all" && (
-                  <span style={styles.filterCount}>
-                    {requests.filter((r) => r.status === f.key).length}
-                  </span>
-                )}
-              </button>
-            ))}
-          </nav>
-
-          {groups && groups.length > 1 && (
-            <SortBar value={listSort} onChange={setListSort} />
-          )}
-
-          {filtered === null && <p style={styles.hint}>불러오는 중…</p>}
-          {filtered && filtered.length === 0 && (
-            <p style={styles.hint}>해당 상태의 신청이 없습니다.</p>
-          )}
-          {groups && groups.length < filtered.length && (
-            <p style={styles.groupNotice}>
-              같은 곡을 여러 명이 신청한 건은 하나로 묶어서 보여줍니다 —
-              신청 {filtered.length}건이 곡 {groups.length}개로 정리됐습니다.
-              승인·반려는 묶인 신청 전체에 한 번에 적용됩니다.
-            </p>
-          )}
-
-          <ul style={styles.list}>
-            {groups?.map((group) => (
-              <RequestCard
-                key={group[0].id}
-                group={group}
-                onUpdate={updateRequests}
-                onDelete={deleteRequests}
-                isMobile={isMobile}
-                broadcastIndex={broadcastIndex}
-                todayKey={todayKey}
-                screening={screening?.map}
-              />
-            ))}
-          </ul>
-        </>
-      )}
-
-      </div>
-    </div>
-    </div>
-  );
-}
-
-// 오늘 날짜를 "YYYY-MM-DD"로. scheduled_date가 Postgres date 타입이라
-// UTC 기준으로 변환하면 한국 시간 기준 날짜와 하루가 어긋날 수 있어 로컬 기준으로 직접 만듭니다.
-function localDateKey(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
-
-// 출처 링크에 제목이 없을 때 대신 보여줄 도메인.
-// 전체 URL을 그대로 뿌리면 한 줄을 다 잡아먹습니다.
-function hostOf(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "출처";
-  }
-}
-
-/**
- * 같은 곡을 여러 명이 신청했으면 방송 완료·배정 취소는 그 신청 전부에 적용돼야 합니다.
- * 화면에는 dedupeBySong으로 대표 한 건만 보이므로, 대표 건으로부터 나머지 id를 되찾습니다.
- * 배정일까지 같이 보는 이유: 같은 곡이 다른 날에도 잡혀 있으면 그 날 것까지 건드리면 안 됩니다.
- */
-function sameSongIds(pool, representative) {
-  const key = songKey(representative.title, representative.artist);
-  return pool
-    .filter(
-      (x) =>
-        songKey(x.title, x.artist) === key &&
-        x.scheduled_date === representative.scheduled_date &&
-        x.status === representative.status
-    )
-    .map((x) => x.id);
-}
-
-// "오늘"/"내일"처럼 사람이 바로 읽는 표현. 그 외에는 null을 돌려 날짜만 쓰게 합니다.
-function relativeDayLabel(dateKey, todayKey) {
-  if (!dateKey) return null;
-  if (dateKey === todayKey) return "오늘";
-  const [y, m, d] = todayKey.split("-").map(Number);
-  const tomorrow = localDateKey(new Date(y, m - 1, d + 1));
-  const yesterday = localDateKey(new Date(y, m - 1, d - 1));
-  if (dateKey === tomorrow) return "내일";
-  if (dateKey === yesterday) return "어제";
-  return null;
-}
-
-// "2026-08-04" → "8월 4일 (화)". 대시보드에서는 연도까지 읽을 이유가 없고,
-// 요일이 있어야 "내일이 토요일이라 방송이 없네" 같은 판단이 바로 됩니다.
-function friendlyDate(dateKey) {
-  if (!dateKey) return "";
-  const [y, m, d] = dateKey.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  if (Number.isNaN(date.getTime())) return dateKey;
-  return `${m}월 ${d}일 (${WEEKDAYS[date.getDay()]})`;
-}
-
-function DashboardOverview({
-  requests,
-  onUpdate,
-  onGoToList,
-  onGoToView,
-  isMobile,
-  screening,
-}) {
-  if (requests === null) {
-    return <p style={styles.hint}>불러오는 중…</p>;
-  }
-
-  const today = localDateKey(new Date());
-
-  const by = (status) => requests.filter((r) => r.status === status);
-  const pending = by("pending");
-  const approved = by("approved"); // 승인은 됐지만 아직 날짜가 안 잡힌 곡
-  const scheduled = by("scheduled");
-  const played = by("played");
-
-  // 확인이 필요한 곡 = 자동 필터에 걸린 것 중 아직 판단 안 한 것.
-  // 이미 승인/반려한 곡까지 세면 "처리해야 할 일"이 아닌데도 숫자가 줄지 않습니다.
-  const needsReview = pending.filter((r) => r.needs_review);
-
-  // 여러 명이 신청한 곡은 전원 승인되므로, 화면에는 곡 단위로 한 번만 보여야 합니다.
-  const todaySongs = dedupeBySong(scheduled.filter((r) => r.scheduled_date === today));
-  const upcoming = dedupeBySong(
-    scheduled
-      .filter((r) => r.scheduled_date && r.scheduled_date > today)
-      .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))
-  );
-  // 날짜가 지났는데 아직 "방송 완료" 처리를 안 한 곡. 그냥 두면 예정 목록에 계속 쌓입니다.
-  const overdue = dedupeBySong(
-    scheduled
-      .filter((r) => r.scheduled_date && r.scheduled_date < today)
-      .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))
-  );
-
-  // 검토 대기도 곡 단위로 묶어서 보여줍니다. 같은 곡이 여러 줄 뜨면 몇 곡이 밀렸는지 알기 어렵습니다.
-  const pendingGroups = groupBySong(pending);
-  const recentPending = pendingGroups.slice(0, 5);
-
-  // 인기 신청곡: 여러 명이 신청한 곡을 신청자 수 순으로.
-  // 방송부가 "많이 원하는 곡"을 먼저 배정할 수 있게 하고,
-  // 동시에 중복 신청을 손으로 반려할 이유 자체를 없앱니다.
-  const popular = groupBySong(
-    requests.filter((r) => r.status !== "rejected")
-  )
-    .filter((g) => g.length > 1)
-    .sort((a, b) => b.length - a.length)
-    .slice(0, 5);
-
-  // 이미 방송된 곡과 겹치는 신청. 승인 전에 걸러야 같은 곡이 두 번 나가지 않습니다.
-  const broadcastIndex = buildBroadcastIndex(requests, today);
-  const rebroadcasts = findRebroadcasts(
-    groupBySong(requests.filter((r) => r.status !== "rejected")),
-    broadcastIndex,
-    today
-  );
-
-  return (
-    <div style={styles.dash}>
-      {/* 히어로: 이 화면에서 제일 먼저 알아야 하는 단 하나의 숫자 */}
-      <section
-        style={{
-          ...styles.heroCard,
-          flexDirection: isMobile ? "column" : "row",
-          alignItems: isMobile ? "flex-start" : "center",
-        }}
-      >
-        <div>
-          <div style={styles.heroLabel}>검토 대기 중인 신청</div>
-          <div style={styles.heroValue}>
-            {pending.length}
-            <span style={styles.heroUnit}>건</span>
-          </div>
-          <div style={styles.heroSub}>
-            {pending.length === 0
-              ? "밀린 신청이 없습니다. 잘 하고 있어요."
-              : needsReview.length > 0
-              ? `이 중 ${needsReview.length}건은 확인이 필요한 곡입니다.`
-              : "자동 필터에 걸린 곡은 없습니다."}
-          </div>
-        </div>
-        {pending.length > 0 && (
-          <button style={styles.heroButton} onClick={() => onGoToList("pending")}>
-            검토하러 가기 →
-          </button>
-        )}
-      </section>
-
-      {/* KPI 줄: 나머지 상태를 한눈에. 누르면 해당 필터가 걸린 목록으로 이동합니다. */}
-      <div style={{ ...styles.statRow, gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(4, 1fr)" }}>
-        <StatTile
-          label="확인 필요"
-          value={needsReview.length}
-          tone={needsReview.length > 0 ? "warn" : "muted"}
-          note={needsReview.length > 0 ? "직접 들어보기" : "없음"}
-          onClick={() => onGoToList("pending")}
-        />
-        <StatTile
-          label="배정 대기"
-          value={approved.length}
-          tone={approved.length > 0 ? "accent" : "muted"}
-          note={approved.length > 0 ? "날짜 미정" : "없음"}
-          onClick={() => onGoToList("approved")}
-        />
-        <StatTile
-          label="방송 예정"
-          value={scheduled.length}
-          tone="ok"
-          note="날짜 배정됨"
-          onClick={() => onGoToList("scheduled")}
-        />
-        <StatTile
-          label="방송 완료"
-          value={played.length}
-          tone="muted"
-          note="누적"
-          onClick={() => onGoToList("played")}
-        />
-      </div>
-
-      <PanelColumns isMobile={isMobile}>
-        {/* 오늘 나갈 곡 */}
-        <Panel
-          title="오늘의 기상곡"
-          badge={friendlyDate(today)}
-          action={{ label: "달력 보기", onClick: () => onGoToView("calendar") }}
-        >
-          {todaySongs.length === 0 ? (
-            <EmptyNote>
-              오늘 배정된 곡이 없습니다.
-              {approved.length > 0 && ` 배정 대기 중인 승인곡이 ${approved.length}곡 있습니다.`}
-            </EmptyNote>
-          ) : (
-            todaySongs.map((r) => (
-              <SongRow
-                key={r.id}
-                request={r}
-                highlight
-                action={
-                  <button
-                    style={styles.rowButton}
-                    onClick={() => onUpdate(sameSongIds(scheduled, r), { status: "played" })}
-                  >
-                    방송 완료
-                  </button>
-                }
-              />
-            ))
-          )}
-        </Panel>
-
-        {/* AI 사전심사 요약. 실행·설정·관리는 전용 탭으로 옮겼습니다 —
-            대시보드는 "지금 뭘 해야 하는지"만 보여주는 자리라 설명이 길어지면 안 됩니다. */}
-        <Panel
-          title="AI 자동심사"
-          badge={screening?.enabled ? screening.model : "꺼짐"}
-          action={{ label: "관리", onClick: () => onGoToView("ai") }}
-        >
-          {!screening ? (
-            <EmptyNote>불러오는 중…</EmptyNote>
-          ) : !screening.enabled ? (
-            <EmptyNote>
-              OPENROUTER_API_KEY를 설정하면 신청곡을 미리 훑어 부적절한 곡을 골라 줍니다.
-            </EmptyNote>
-          ) : (
-            <>
-              <div style={styles.aiCountRow}>
-                <span style={styles.aiCount}>
-                  <b style={{ color: "var(--ad-red-deep)" }}>{screening.counts.block}</b> 부적절
-                </span>
-                <span style={styles.aiCount}>
-                  <b style={{ color: "var(--ad-amber-deep)" }}>{screening.counts.warn}</b> 확인 권장
-                </span>
-                <span style={styles.aiCount}>
-                  <b>{screening.counts.ok}</b> 문제 없음
-                </span>
-              </div>
-              {screening.unscreened > 0 ? (
-                <button style={styles.aiButton} onClick={() => onGoToView("ai")}>
-                  심사 안 된 {screening.unscreened}곡 처리하러 가기 →
-                </button>
-              ) : (
-                <EmptyNote>모든 신청곡이 심사되었습니다.</EmptyNote>
-              )}
-            </>
-          )}
-        </Panel>
-
-        {/* 다가오는 방송 */}
-        <Panel title="다가오는 방송" badge={`${upcoming.length}곡`}>
-          {upcoming.length === 0 ? (
-            <EmptyNote>예정된 곡이 아직 없습니다.</EmptyNote>
-          ) : (
-            upcoming.slice(0, 4).map((r) => (
-              <SongRow key={r.id} request={r} meta={friendlyDate(r.scheduled_date)} />
-            ))
-          )}
-          {upcoming.length > 4 && (
-            <button style={styles.moreButton} onClick={() => onGoToList("scheduled")}>
-              전체 {upcoming.length}곡 보기 →
+      <main className="ad-page">
+        {loadError && (
+          <div className="ad-alert" role="alert">
+            {loadError}
+            <button className="ad-link" onClick={loadRequests}>
+              다시 불러오기
             </button>
-          )}
-        </Panel>
+          </div>
+        )}
 
-        {/* 방송일이 지났는데 완료 처리가 안 된 곡 */}
-        {overdue.length > 0 && (
-          <Panel title="완료 처리가 안 된 곡" badge={`${overdue.length}곡`} tone="warn">
-            {overdue.slice(0, 4).map((r) => (
-              <SongRow
-                key={r.id}
-                request={r}
-                meta={`${friendlyDate(r.scheduled_date)} 예정이었음`}
-                action={
-                  <button
-                    style={styles.rowButton}
-                    onClick={() => onUpdate(sameSongIds(scheduled, r), { status: "played" })}
-                  >
-                    방송 완료
-                  </button>
-                }
+        {view === "home" && (
+          <Home
+            requests={requests}
+            calendar={calendar}
+            screening={screening}
+            onUpdate={updateRequests}
+            onGo={go}
+          />
+        )}
+
+        {view === "review" && (
+          <Review
+            requests={requests}
+            screening={screening?.map}
+            filter={filter}
+            onFilter={setFilter}
+            onUpdate={updateRequests}
+            onDelete={deleteRequests}
+          />
+        )}
+
+        {view === "schedule" && (
+          <div className="ad-stack">
+            <div className="ad-seg" style={{ alignSelf: "flex-start" }}>
+              {[
+                ["list", "목록"],
+                ["calendar", "달력"],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  aria-pressed={scheduleMode === key}
+                  onClick={() => setScheduleMode(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {scheduleMode === "list" ? (
+              <ScheduleList
+                requests={requests}
+                overrides={calendar?.overrides}
+                onUpdate={updateRequests}
               />
-            ))}
-            {overdue.length > 4 && (
-              <button style={styles.moreButton} onClick={() => onGoToView("queue")}>
-                밀린 {overdue.length}곡 전체 처리하기 →
+            ) : (
+              <CalendarView
+                requests={requests || []}
+                onUpdate={updateRequests}
+                isMobile={isMobile}
+                todayKey={todayKey}
+                calendar={calendar}
+                adminFetch={adminFetch}
+                onCalendarChange={async () => {
+                  await loadCalendar();
+                  await loadRequests();
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {view === "settings" && (
+          <div className="ad-stack ad-narrow">
+            <div className="ad-seg" style={{ alignSelf: "flex-start" }}>
+              {SETTINGS_TABS.map((t) => (
+                <button
+                  key={t.key}
+                  aria-pressed={settingsTab === t.key}
+                  onClick={() => setSettingsTab(t.key)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {settingsTab === "manual" && (
+              <ManualAddForm
+                adminFetch={adminFetch}
+                onAdded={() => {
+                  loadRequests();
+                  go("review", "approved");
+                }}
+              />
+            )}
+            {settingsTab === "ai" && (
+              <AiScreeningView
+                adminFetch={adminFetch}
+                screening={screening}
+                onReload={loadScreening}
+                isMobile={isMobile}
+              />
+            )}
+            {settingsTab === "blocklist" && (
+              <BlocklistManager
+                blocklist={blocklist}
+                adminFetch={adminFetch}
+                onChange={loadBlocklist}
+              />
+            )}
+            {settingsTab === "danger" && (
+              <DangerZone adminFetch={adminFetch} onChange={loadRequests} />
+            )}
+          </div>
+        )}
+      </main>
+
+      {toast && (
+        <div className="ad-toast" role="status">
+          <div>
+            {toast.text}
+            {toast.undo && (
+              <button className="ad-link" onClick={toast.undo}>
+                되돌리기
               </button>
             )}
-          </Panel>
-        )}
-
-        {/* 이미 방송된 곡과 겹치는 신청 — 그냥 두면 같은 곡이 또 나갑니다 */}
-        {rebroadcasts.length > 0 && (
-          <Panel title="이미 방송된 곡" badge={`${rebroadcasts.length}곡`} tone="warn">
-            {rebroadcasts.slice(0, 6).map(({ group: g, info }) => (
-              <SongRow
-                key={g[0].id}
-                request={g[0]}
-                meta={
-                  info.date
-                    ? `${friendlyDate(info.date)} 방송${info.count > 1 ? ` · 총 ${info.count}회` : ""}`
-                    : "이전에 방송됨"
-                }
-                action={
-                  <button style={styles.rowGhostButton} onClick={() => onGoToList(g[0].status)}>
-                    보기
-                  </button>
-                }
-                highlight
-              />
-            ))}
-            {rebroadcasts.length > 6 && (
-              <EmptyNote>외 {rebroadcasts.length - 6}곡 더 있습니다.</EmptyNote>
-            )}
-          </Panel>
-        )}
-
-        {/* 인기 신청곡 — 여러 명이 원한 곡을 먼저 배정할 수 있게 */}
-        {popular.length > 0 && (
-          <Panel title="인기 신청곡" badge={`${popular.length}곡`}>
-            {popular.map((g) => (
-              <SongRow
-                key={g[0].id}
-                request={g[0]}
-                meta={`${g.length}명이 신청`}
-                warn={g.some((x) => x.needs_review)}
-              />
-            ))}
-          </Panel>
-        )}
-
-        {/* 최근 신청 - 여기서 바로 승인까지 끝낼 수 있게 */}
-        <Panel
-          title="최근 신청"
-          badge={`${pendingGroups.length}곡 대기`}
-          action={
-            pendingGroups.length > 5
-              ? { label: "전체 보기", onClick: () => onGoToList("pending") }
-              : null
-          }
-        >
-          {recentPending.length === 0 ? (
-            <EmptyNote>검토할 신청이 없습니다.</EmptyNote>
-          ) : (
-            recentPending.map((g) => {
-              const r = g[0];
-              return (
-                <SongRow
-                  key={r.id}
-                  request={r}
-                  meta={
-                    g.length > 1
-                      ? `${g.length}명이 신청`
-                      : r.student_id === "방송부"
-                      ? "방송부 등록"
-                      : `${r.student_id}@ushs.hs.kr`
-                  }
-                  warn={g.some((x) => x.needs_review)}
-                  action={
-                    <button
-                      style={styles.rowApprove}
-                      onClick={() => onUpdate(g.map((x) => x.id), { status: "approved" })}
-                    >
-                      승인
-                    </button>
-                  }
-                />
-              );
-            })
-          )}
-        </Panel>
-      </PanelColumns>
-    </div>
-  );
-}
-
-/**
- * 패널을 두 세로줄에 번갈아 흘려 넣습니다.
- *
- * 예전에는 CSS 멀티컬럼(columnCount)을 썼습니다. 패널 높이가 제각각이라 grid보다 촘촘했지만,
- * 브라우저가 컬럼 높이를 균형 맞추려고 조각을 다시 배치하면서 break-inside: avoid가
- * 무시되는 경우가 있었습니다 — 패널이 컬럼 경계에서 잘리거나 아래 패널과 겹쳐 보였습니다.
- * 두 개의 flex 컬럼으로 직접 나누면 그 계산 자체가 사라져 겹칠 수가 없고,
- * 패널은 여전히 자기 높이만 차지합니다.
- */
-function PanelColumns({ isMobile, children }) {
-  // Children.toArray는 조건부 렌더링이 만든 false/null을 알아서 걸러냅니다.
-  const panels = Children.toArray(children);
-  if (isMobile) return <div style={styles.panelColumn}>{panels}</div>;
-  return (
-    <div style={styles.panelColumns}>
-      <div style={styles.panelColumn}>{panels.filter((_, i) => i % 2 === 0)}</div>
-      <div style={styles.panelColumn}>{panels.filter((_, i) => i % 2 === 1)}</div>
-    </div>
-  );
-}
-
-function StatTile({ label, value, note, tone = "muted", onClick }) {
-  const toneColor = {
-    ok: "var(--ad-accent)",
-    warn: "var(--ad-red)",
-    accent: "var(--ad-accent)",
-    muted: "var(--ad-dim)",
-  }[tone];
-
-  return (
-    <button className="onair-card" style={styles.statTile} onClick={onClick}>
-      <span style={styles.statLabel}>{label}</span>
-      <span style={{ ...styles.statValue, color: toneColor }}>{value}</span>
-      <span style={styles.statNote}>{note}</span>
-    </button>
-  );
-}
-
-function Panel({ title, badge, action, tone, children }) {
-  return (
-    <section
-      className="onair-card"
-      style={{
-        ...styles.panel,
-        // border 축약형과 borderColor를 섞으면 tone이 바뀔 때 색이 잘못 남습니다(React 경고).
-        // 축약형은 축약형으로만 덮어씁니다.
-        ...(tone === "warn" ? { border: "1px solid var(--ad-red)" } : {}),
-      }}
-    >
-      <div style={styles.panelHead}>
-        <h2 style={styles.panelTitle}>{title}</h2>
-        {badge && (
-          <span
-            style={{
-              ...styles.panelBadge,
-              ...(tone === "warn"
-                ? { color: "var(--ad-red)", border: "1px solid var(--ad-red)" }
-                : {}),
-            }}
-          >
-            {badge}
-          </span>
-        )}
-        {action && (
-          <button style={styles.panelAction} onClick={action.onClick}>
-            {action.label}
-          </button>
-        )}
-      </div>
-      <div style={styles.panelBody}>{children}</div>
-    </section>
-  );
-}
-
-function SongRow({ request: r, meta, action, warn, highlight }) {
-  return (
-    <div style={{ ...styles.songRow, ...(highlight ? styles.songRowHighlight : {}) }}>
-      {r.album_image_url ? (
-        <img src={r.album_image_url} alt="" style={styles.songArt} />
-      ) : (
-        <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
+          </div>
+        </div>
       )}
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={styles.songTitleRow}>
-          <span style={styles.songTitle}>{r.title}</span>
-          {/* 상태는 색만으로 구분하지 않고 항상 글자를 같이 둡니다. */}
-          {warn && <span style={styles.songWarn}>⚠ 확인 필요</span>}
-        </div>
-        <div style={styles.songMeta}>
-          {r.artist}
-          {meta ? ` · ${meta}` : ""}
-        </div>
-      </div>
-      {action}
     </div>
   );
 }
 
 function EmptyNote({ children }) {
   return <p style={styles.emptyNote}>{children}</p>;
-}
-
-function RequestCard({
-  group,
-  onUpdate,
-  onDelete,
-  isMobile,
-  broadcastIndex,
-  todayKey,
-  screening,
-}) {
-  // 같은 곡을 여러 명이 신청했으면 group에 여러 건이 들어옵니다.
-  // 대표(r)는 가장 먼저 신청한 건이고, 처리는 항상 그룹 전체(ids)에 적용합니다.
-  const r = group[0];
-  const ids = group.map((x) => x.id);
-  const multi = group.length > 1;
-
-  const [scheduledDate, setScheduledDate] = useState(r.scheduled_date || "");
-  const [rejectReason, setRejectReason] = useState(r.reject_reason || "");
-  const [showReject, setShowReject] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
-  // 플래그는 그룹 안 어느 건에서든 걸렸으면 표시합니다.
-  // (같은 곡이라도 신청 시점에 따라 explicit 판정이 다르게 저장됐을 수 있습니다.)
-  const flags = [];
-  if (group.some((x) => x.itunes_explicit)) flags.push("iTunes explicit");
-  if (group.some((x) => x.musixmatch_explicit)) flags.push("Musixmatch explicit");
-  const kw = group.find((x) => x.keyword_flag);
-  if (kw) flags.push(`자체 사전: "${kw.keyword_flag_reason}"`);
-  const needsReview = group.some((x) => x.needs_review);
-
-  const requesters = group
-    .filter((x) => x.student_id !== "방송부")
-    .map((x) => x.student_id);
-
-  // 이미 방송된 곡과 겹치는지. 자기 자신(지난 배정일의 scheduled)은 제외해야
-  // 방송 기록에 스스로 경고가 붙습니다.
-  const isPastBroadcast =
-    r.status === "played" ||
-    (r.status === "scheduled" && r.scheduled_date && r.scheduled_date < todayKey);
-  const rebroadcast =
-    !isPastBroadcast && r.status !== "rejected"
-      ? broadcastIndex?.get(songKey(r.title, r.artist))
-      : null;
-
-  // AI 사전심사 결과.
-  //   · ok는 굳이 알릴 필요가 없어 표시하지 않습니다
-  //     (전부 배지가 붙으면 정작 봐야 할 warn/block이 묻힙니다).
-  //   · grounded가 아닌 판정(예전 추측 방식)도 표시하지 않습니다. 근거 없이 나온 값이라
-  //     방송부가 그걸 믿고 반려하면 학생만 손해입니다. 다시 심사되면 그때 다시 뜹니다.
-  const ai = screening?.get(songKey(r.title, r.artist));
-  const aiFlag = ai && ai.grounded && ai.verdict !== "ok" ? ai : null;
-
-  return (
-    <li style={styles.card}>
-      <div style={{ ...styles.cardTop, flexDirection: isMobile ? "column" : "row" }}>
-        <div style={{ display: "flex", gap: 12, width: "100%" }}>
-          {r.album_image_url ? (
-            <img src={r.album_image_url} alt="" style={styles.albumArt} />
-          ) : (
-            <div style={{ ...styles.albumArt, background: "var(--ad-line)" }} />
-          )}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={styles.cardTitleRow}>
-              <span style={styles.cardTitle}>{r.title}</span>
-              {multi && <span style={styles.countBadge}>{group.length}명이 신청</span>}
-              {r.is_manual && r.student_id === "방송부" && (
-                <span style={styles.manualBadge}>방송부 직접 등록</span>
-              )}
-              {r.is_manual && r.student_id !== "방송부" && (
-                <span style={styles.manualBadge}>학생 직접 입력</span>
-              )}
-            </div>
-            <div style={styles.cardArtist}>{r.artist}</div>
-            <div style={styles.cardMeta}>
-              {r.student_id === "방송부"
-                ? `방송부 직접 등록 · ${new Date(r.created_at).toLocaleString("ko-KR")}`
-                : multi
-                ? `신청자 ${requesters.length}명: ${requesters.join(", ")} · 처음 신청 ${new Date(
-                    r.created_at
-                  ).toLocaleString("ko-KR")}`
-                : `신청자: ${r.student_id}@ushs.hs.kr · ${new Date(r.created_at).toLocaleString("ko-KR")}${
-                    r.is_manual ? " · 검색 없이 직접 입력한 곡" : ""
-                  }`}
-            </div>
-            {multi && (
-              <div style={styles.groupHint}>
-                아래 처리는 {group.length}명 신청 전체에 함께 적용됩니다 (방송은 한 번만 나갑니다).
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {rebroadcast && (
-        <div style={styles.rebroadcastBox}>
-          🔁 이미 방송된 곡입니다
-          {rebroadcast.date ? ` — ${friendlyDate(rebroadcast.date)} 방송` : ""}
-          {rebroadcast.count > 1 ? ` (총 ${rebroadcast.count}회)` : ""}
-          <div style={styles.rebroadcastHint}>
-            같은 곡을 또 내보내도 괜찮은지 확인해 주세요. 반려한다면 사유에
-            &ldquo;최근에 이미 방송된 곡입니다&rdquo;를 쓰면 학생에게 그대로 전달됩니다.
-          </div>
-        </div>
-      )}
-
-      {aiFlag && (
-        <div
-          style={{
-            ...styles.aiBox,
-            ...(aiFlag.verdict === "block" ? styles.aiBoxBlock : {}),
-          }}
-        >
-          {aiFlag.verdict === "block" ? "AI 판정: 부적절" : "AI 판정: 확인 권장"}
-          {aiFlag.reason ? ` — ${aiFlag.reason}` : ""}
-          <div style={styles.rebroadcastHint}>
-            검색으로 곡을 찾아본 뒤 낸 판정입니다. 그래도 최종 결정은 직접 들어 보고 해 주세요.
-          </div>
-          {/* 무엇을 보고 판단했는지. 근거를 열어볼 수 없으면 방송부 입장에서는
-              여전히 "AI가 그냥 찍은 값"이라, 출처를 판정 바로 밑에 둡니다. */}
-          {aiFlag.sources?.length > 0 && (
-            <div style={styles.aiSourceRow}>
-              <span style={styles.aiSourceLabel}>참고한 자료</span>
-              {aiFlag.sources.slice(0, 3).map((srcItem, i) => (
-                <a
-                  key={srcItem.url || i}
-                  href={srcItem.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={styles.aiSourceLink}
-                  title={srcItem.url}
-                >
-                  {srcItem.title || hostOf(srcItem.url)}
-                </a>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {needsReview && (
-        <div style={styles.warningBox}>
-          ⚠ 확인 필요 — {flags.join(" · ")}
-        </div>
-      )}
-
-      {r.preview_url ? (
-        <div style={styles.previewWrap}>
-          <AudioPreview src={r.preview_url} variant="light" framed />
-        </div>
-      ) : (
-        <p style={styles.noPreview}>
-          {r.is_manual && r.student_id !== "방송부"
-            ? "학생이 검색 없이 직접 입력한 곡이라 미리듣기가 없습니다. 곡명/아티스트를 직접 확인한 뒤 승인 여부를 결정해 주세요."
-            : "미리듣기를 찾을 수 없습니다."}
-        </p>
-      )}
-
-      {/* 아직 결정이 안 된 곡만 승인/반려 버튼 노출. 한 번 결정되면 다시 뜨지 않습니다. */}
-      {r.status === "pending" && (
-        <>
-          <div style={{ ...styles.actionRow, flexDirection: isMobile ? "column" : "row" }}>
-            <button
-              style={{ ...styles.approveButton, width: isMobile ? "100%" : "auto" }}
-              onClick={() => onUpdate(ids, { status: "approved" })}
-            >
-              승인
-            </button>
-            <button
-              style={{ ...styles.rejectButton, width: isMobile ? "100%" : "auto" }}
-              onClick={() => setShowReject((v) => !v)}
-            >
-              반려
-            </button>
-          </div>
-
-          {showReject && (
-            <>
-              {/* 자주 쓰는 사유는 눌러서 채웁니다. 누른 뒤에도 자유롭게 고칠 수 있습니다.
-                  매번 직접 타이핑하면 사람마다 문구가 달라져서 학생에게 가는 안내도 들쭉날쭉해집니다. */}
-              <div style={styles.presetRow}>
-                {REJECT_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    style={{
-                      ...styles.presetButton,
-                      ...(rejectReason === preset ? styles.presetButtonActive : {}),
-                    }}
-                    onClick={() => setRejectReason(preset)}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-              <div style={{ ...styles.rejectRow, flexDirection: isMobile ? "column" : "row" }}>
-                <input
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                  maxLength={MAX_TEXT_LENGTH}
-                  placeholder="반려 사유 입력 (위에서 고르거나 직접 작성)"
-                  style={styles.smallInput}
-                />
-                <button
-                  style={{ ...styles.rejectButton, width: isMobile ? "100%" : "auto" }}
-                  disabled={!rejectReason.trim()}
-                  onClick={() => {
-                    onUpdate(ids, { status: "rejected", rejectReason: rejectReason.trim() });
-                    setShowReject(false);
-                  }}
-                >
-                  반려 확정
-                </button>
-              </div>
-              <p style={styles.rejectHint}>
-                반려 사유는 학생에게 그대로 메일로 전달됩니다.
-              </p>
-            </>
-          )}
-        </>
-      )}
-
-      {/* 승인된 곡만 날짜 배정 UI 노출 */}
-      {(r.status === "approved" || r.status === "scheduled") && (
-        <div style={{ ...styles.scheduleRow, flexDirection: isMobile ? "column" : "row" }}>
-          <input
-            type="date"
-            value={scheduledDate}
-            onChange={(e) => setScheduledDate(e.target.value)}
-            style={{ ...styles.smallInput, width: isMobile ? "100%" : "auto" }}
-          />
-          <button
-            style={{ ...styles.scheduleButton, width: isMobile ? "100%" : "auto" }}
-            onClick={() => onUpdate(ids, { status: "scheduled", scheduledDate })}
-            disabled={!scheduledDate}
-          >
-            {r.status === "scheduled" ? "날짜 변경" : "이 날짜로 배정"}
-          </button>
-          {r.status === "scheduled" && (
-            <button
-              style={{ ...styles.playedButton, width: isMobile ? "100%" : "auto" }}
-              onClick={() => onUpdate(ids, { status: "played" })}
-            >
-              방송 완료 처리
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* 반려/완료된 곡은 상태만 표시 */}
-      {(r.status === "rejected" || r.status === "played") && (
-        <div style={styles.decidedTag}>
-          {r.status === "rejected" ? `반려됨${r.reject_reason ? ` · ${r.reject_reason}` : ""}` : "방송 완료"}
-        </div>
-      )}
-
-      {/* 개별 삭제는 위험 작업이라 항상 2단계 확인 */}
-      <div style={styles.deleteRow}>
-        {confirmDelete ? (
-          <>
-            <span style={styles.deleteConfirmText}>정말 삭제할까요? 되돌릴 수 없습니다.</span>
-            <button style={styles.deleteConfirmButton} onClick={() => onDelete(ids)}>
-              삭제 확정
-            </button>
-            <button style={styles.linkButton} onClick={() => setConfirmDelete(false)}>
-              취소
-            </button>
-          </>
-        ) : (
-          <button style={styles.deleteLinkButton} onClick={() => setConfirmDelete(true)}>
-            이 신청 삭제
-          </button>
-        )}
-      </div>
-    </li>
-  );
-}
-
-// 방송 순서 탭의 한 줄. 컴포넌트를 BroadcastQueue 안에 두면 10초마다 도는 자동 새로고침 때마다
-// 타입이 새로 만들어져 React가 줄 전체를 다시 마운트합니다(앨범아트가 깜빡임). 그래서 밖에 둡니다.
-function QueueRow({ r, no, canComplete, isMobile, people, onComplete }) {
-  return (
-    <li style={{ ...styles.queueRow, flexDirection: isMobile ? "column" : "row" }}>
-      <div style={styles.queueRowMain}>
-        {no != null && <span style={styles.queueNum}>{no}</span>}
-        {r.album_image_url ? (
-          <img src={r.album_image_url} alt="" style={styles.songArt} />
-        ) : (
-          <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
-        )}
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={styles.queueTitle}>{r.title}</div>
-          <div style={styles.songMeta}>
-            {r.artist}
-            {people > 1 ? ` · ${people}명이 신청` : ""}
-          </div>
-        </div>
-      </div>
-      {canComplete && (
-        <button
-          style={{ ...styles.rowButton, width: isMobile ? "100%" : "auto" }}
-          onClick={onComplete}
-        >
-          방송 완료
-        </button>
-      )}
-    </li>
-  );
-}
-
-/**
- * 방송 순서 탭.
- *
- * 왜 따로 필요한가:
- *   목록 탭은 "상태별"로, 달력 탭은 "날짜 격자"로 보여줍니다. 둘 다
- *   "그래서 내일 아침에 뭘 트는가"를 한 줄로 읽기 어렵습니다.
- *   이 화면은 오직 그 순서만 위에서 아래로 보여주고, 그 자리에서 완료 처리까지 끝냅니다.
- */
-function BroadcastQueue({ requests, onUpdate, onGoToView, isMobile, overrides }) {
-  if (requests === null) return <p style={styles.hint}>불러오는 중…</p>;
-
-  const todayKey = localDateKey(new Date());
-  const scheduled = requests.filter((r) => r.status === "scheduled" && r.scheduled_date);
-
-  // 날짜별로 묶습니다. 같은 날 안에서는 먼저 신청된 곡이 앞 순서입니다.
-  const byDate = new Map();
-  for (const r of [...scheduled].sort(
-    (a, b) => new Date(a.created_at) - new Date(b.created_at)
-  )) {
-    if (!byDate.has(r.scheduled_date)) byDate.set(r.scheduled_date, []);
-    byDate.get(r.scheduled_date).push(r);
-  }
-
-  const dates = [...byDate.keys()].sort();
-  const overdueDates = dates.filter((d) => d < todayKey);
-  const upcomingDates = dates.filter((d) => d >= todayKey);
-
-  // 방송 순번은 오늘 이후 예정분에만 매깁니다. 지난 날짜까지 번호에 넣으면
-  // "3번째로 나갈 곡"이 이미 지나간 곡을 가리키게 됩니다.
-  let seq = 0;
-  const plan = upcomingDates.map((date) => ({
-    date,
-    songs: dedupeBySong(byDate.get(date)).map((r) => ({ r, no: ++seq })),
-  }));
-  const totalSongs = seq;
-
-  const approvedGroups = sortGroups(
-    groupBySong(requests.filter((r) => r.status === "approved")),
-    "oldest"
-  );
-
-  const dayIds = (date) => byDate.get(date).map((r) => r.id);
-  const rowProps = (r) => ({
-    r,
-    isMobile,
-    people: sameSongIds(scheduled, r).length,
-    onComplete: () => onUpdate(sameSongIds(scheduled, r), { status: "played" }),
-  });
-
-  return (
-    <div style={styles.queueWrap}>
-      <div style={styles.queueSummary}>
-        {totalSongs === 0
-          ? "앞으로 예정된 곡이 없습니다. 달력에서 승인곡에 날짜를 배정해 주세요."
-          : `앞으로 ${totalSongs}곡이 ${plan.length}일에 걸쳐 예정되어 있습니다. 위에서부터 나가는 순서입니다.`}
-      </div>
-
-      {/* 날짜가 지났는데 완료 처리가 안 된 방송 — 그냥 두면 예정 목록에 영원히 남습니다 */}
-      {overdueDates.length > 0 && (
-        <section style={{ ...styles.queueDay, border: "1px solid var(--ad-red)" }}>
-          <div style={styles.queueDayHead}>
-            <span style={{ ...styles.queueDayDate, color: "var(--ad-red)" }}>
-              완료 처리가 밀린 방송
-            </span>
-            <span style={styles.queueDayCount}>
-              {overdueDates.reduce((n, d) => n + dedupeBySong(byDate.get(d)).length, 0)}곡
-            </span>
-          </div>
-          {overdueDates.map((date) => (
-            <div key={date} style={styles.queueOverdueBlock}>
-              <div style={styles.queueOverdueHead}>
-                <span style={styles.queueOverdueDate}>{friendlyDate(date)} 예정이었음</span>
-                <button
-                  style={styles.queueDayDone}
-                  onClick={() => onUpdate(dayIds(date), { status: "played" })}
-                >
-                  이 날 전체 완료
-                </button>
-              </div>
-              <ol style={styles.queueList}>
-                {dedupeBySong(byDate.get(date)).map((r) => (
-                  <QueueRow key={r.id} {...rowProps(r)} no={null} canComplete />
-                ))}
-              </ol>
-            </div>
-          ))}
-        </section>
-      )}
-
-      {plan.map(({ date, songs }) => {
-        const rel = relativeDayLabel(date, todayKey);
-        // 오늘 방송분은 이미 나갔을 수 있으니 그 자리에서 완료 처리할 수 있어야 합니다.
-        // 아직 오지 않은 날짜는 완료 버튼을 두지 않습니다 — 실수로 누르면 되돌리기 번거롭습니다.
-        const canComplete = date === todayKey;
-        return (
-          <section key={date} style={styles.queueDay}>
-            <div style={styles.queueDayHead}>
-              <span style={styles.queueDayDate}>{friendlyDate(date)}</span>
-              {rel && <span style={styles.queueDayBadge}>{rel}</span>}
-              {/* 학사일정상 방송이 없는 날에 곡이 배정돼 있으면 그 곡은 그냥 안 나갑니다.
-                  달력에서만 알려주면 이 화면만 보고 넘어갈 때 놓칩니다. */}
-              {!classifyDate(date, overrides).broadcast && (
-                <span style={styles.queueDayClosed}>
-                  방송 없음 · {classifyDate(date, overrides).reason}
-                </span>
-              )}
-              {classifyDate(date, overrides).caution && (
-                <span style={styles.queueDayCaution}>{classifyDate(date, overrides).caution}</span>
-              )}
-              <span style={styles.queueDayCount}>{songs.length}곡</span>
-              {canComplete && songs.length > 1 && (
-                <button
-                  style={styles.queueDayDone}
-                  onClick={() => onUpdate(dayIds(date), { status: "played" })}
-                >
-                  전체 완료
-                </button>
-              )}
-            </div>
-            <ol style={styles.queueList}>
-              {songs.map(({ r, no }) => (
-                <QueueRow key={r.id} {...rowProps(r)} no={no} canComplete={canComplete} />
-              ))}
-            </ol>
-          </section>
-        );
-      })}
-
-      {/* 아직 날짜가 없는 승인곡 — 이 화면에 순서가 비어 보이는 이유가 대개 여기 있습니다 */}
-      <section style={styles.queueDay}>
-        <div style={styles.queueDayHead}>
-          <span style={styles.queueDayDate}>배정 대기</span>
-          <span style={styles.queueDayCount}>{approvedGroups.length}곡</span>
-          {approvedGroups.length > 0 && (
-            <button style={styles.queueDayDone} onClick={() => onGoToView("calendar")}>
-              달력에서 배정하기 →
-            </button>
-          )}
-        </div>
-        {approvedGroups.length === 0 ? (
-          <EmptyNote>승인은 됐지만 날짜가 안 잡힌 곡이 없습니다.</EmptyNote>
-        ) : (
-          <ol style={styles.queueList}>
-            {approvedGroups.slice(0, 12).map((g) => (
-              <li key={g[0].id} style={{ ...styles.queueRow, flexDirection: "row" }}>
-                <div style={styles.queueRowMain}>
-                  {g[0].album_image_url ? (
-                    <img src={g[0].album_image_url} alt="" style={styles.songArt} />
-                  ) : (
-                    <div style={{ ...styles.songArt, background: "var(--ad-line)" }} />
-                  )}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={styles.queueTitle}>{g[0].title}</div>
-                    <div style={styles.songMeta}>
-                      {g[0].artist}
-                      {g.length > 1 ? ` · ${g.length}명이 신청` : ""}
-                    </div>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ol>
-        )}
-        {approvedGroups.length > 12 && (
-          <EmptyNote>외 {approvedGroups.length - 12}곡 더 있습니다.</EmptyNote>
-        )}
-      </section>
-    </div>
-  );
 }
 
 function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminFetch, onCalendarChange }) {
@@ -1544,6 +554,8 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
   // 예전에는 "배정할 곡 고르기"만 있었는데, 이미 배정된 곡을 그 자리에서 완료 처리할 방법이 없었습니다.
   const [dayFor, setDayFor] = useState(null);
   const [pickerSort, setPickerSort] = useState("oldest");
+  const closeDay = useCallback(() => setDayFor(null), []);
+  useEscape(closeDay, Boolean(dayFor));
 
   const year = monthCursor.getFullYear();
   const month = monthCursor.getMonth();
@@ -1589,24 +601,25 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
 
   return (
     <div>
-      <div style={styles.calendarHeader}>
-        <button style={styles.linkButton} onClick={() => setMonthCursor(new Date(year, month - 1, 1))}>
-          ← 이전 달
+      <div className="ad-cardhead">
+        <button
+          className="ad-btn"
+          aria-label="이전 달"
+          onClick={() => setMonthCursor(new Date(year, month - 1, 1))}
+        >
+          ‹
         </button>
-        <span style={styles.calendarTitle}>
+        <h2 className="ad-h2">
           {year}년 {month + 1}월
-        </span>
-        <button style={styles.linkButton} onClick={() => setMonthCursor(new Date(year, month + 1, 1))}>
-          다음 달 →
+        </h2>
+        <button
+          className="ad-btn"
+          aria-label="다음 달"
+          onClick={() => setMonthCursor(new Date(year, month + 1, 1))}
+        >
+          ›
         </button>
-      </div>
-
-      <div style={styles.calendarToolRow}>
-        <p style={{ ...styles.calendarHint, margin: 0, flex: 1, minWidth: 220 }}>
-          날짜 칸을 누르면 그 날 방송 목록과 곡 배정 창이 열립니다.
-          지난 날짜에 완료 처리가 안 된 곡이 있으면 칸에 <b>완료</b> 버튼이 바로 나타납니다.
-        </p>
-        <button style={styles.calendarAdjustButton} onClick={() => setAdjustOpen(true)}>
+        <button className="ad-btn ad-push" onClick={() => setAdjustOpen(true)}>
           일정 조정
         </button>
       </div>
@@ -1660,7 +673,7 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
                 <span style={{ ...styles.calendarDayNum, ...(isToday ? styles.calendarDayNumToday : {}) }}>
                   {day}
                 </span>
-                {songs.length > 0 && <span style={styles.calendarDayCount}>{songs.length}</span>}
+                {songs.length > 0 && <span className="ad-calcount" style={styles.calendarDayCount}>{songs.length}</span>}
               </div>
 
               {/* 방송이 없는 날은 왜 없는지를 칸 안에 적어 둡니다.
@@ -1689,7 +702,14 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
               ) : (
                 <>
                   {visible.map((s) => (
-                    <div key={s.id} style={styles.calendarSongTag} title={`${s.title} - ${s.artist}`}>
+                    <div
+                      key={s.id}
+                      style={{
+                        ...styles.calendarSongTag,
+                        ...(s.status === "played" ? styles.calendarSongTagPlayed : {}),
+                      }}
+                      title={`${s.title} - ${s.artist}`}
+                    >
                       {s.status === "played" ? "✓ " : ""}
                       {s.title}
                     </div>
@@ -1786,12 +806,12 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
             <div style={styles.modalSectionLabel}>이 날짜에 곡 배정</div>
             {approvedGroups.length === 0 ? (
               <EmptyNote>
-                배정할 승인곡이 없습니다. 목록 탭에서 신청을 먼저 승인해 주세요.
+                배정할 승인곡이 없습니다. 신청 검토에서 먼저 승인해 주세요.
               </EmptyNote>
             ) : (
               <>
                 {approvedGroups.length > 1 && (
-                  <SortBar value={pickerSort} onChange={setPickerSort} />
+                  <SortSelect value={pickerSort} onChange={setPickerSort} />
                 )}
                 <ul style={styles.modalList}>
                   {approvedGroups.map((g) => (
@@ -1832,7 +852,7 @@ function CalendarView({ requests, onUpdate, isMobile, todayKey, calendar, adminF
 // AI 자동심사 탭
 // ---------------------------------------------------------------------------
 //
-// 대시보드에서 떼어낸 이유: 실행·설정·판정 관리가 한 패널에 다 들어가니 설명 문장만
+// 홈에서 떼어낸 이유: 실행·설정·판정 관리가 한 패널에 다 들어가니 설명 문장만
 // 길어지고, 정작 방송부가 조정해야 하는 값(분당 요청 수, 한 요청당 곡 수)은 손댈 수가
 // 없었습니다. 무료 한도에 걸리는 건 그 값들을 못 만져서 생기는 문제입니다.
 
@@ -2177,8 +1197,8 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
       </section>
 
       {/* ── 설정 ─────────────────────────────────────────────────────── */}
-      <section style={styles.aiPanel}>
-        <h2 style={styles.aiSectionTitle}>설정</h2>
+      <details className="ad-fold" style={styles.aiPanel}>
+        <summary>심사 설정</summary>
         <div style={styles.aiPresetRow}>
           {Object.entries(AI_PRESETS).map(([key, preset]) => (
             <button
@@ -2429,7 +1449,7 @@ function AiScreeningView({ adminFetch, screening, onReload, isMobile }) {
             기본값으로
           </button>
         </div>
-      </section>
+      </details>
 
       {/* ── 판정 관리 ────────────────────────────────────────────────── */}
       <section style={styles.aiPanel}>
@@ -2610,6 +1630,7 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
   const [songsPerDay, setSongsPerDay] = useState(2);
   // 빈칸을 메우며 처음부터 다시 채울지. 곡이 앞당겨질 수 있어 기본은 꺼 둡니다.
   const [compact, setCompact] = useState(false);
+  useEscape(onClose);
 
   if (!calendar) {
     return (
@@ -2746,8 +1767,7 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
 
         <div style={styles.modalSectionLabel}>방학 중 등교 기간</div>
         <p style={styles.adjustLead}>
-          학사일정표상 방학이지만 실제로는 학교에 오는 기간입니다(겨울방학 방과후 등).
-          등록하면 그 기간 평일에도 곡을 배정할 수 있습니다. 주말·공휴일은 그대로 제외됩니다.
+          방과후처럼 방학에도 학교에 오는 기간입니다. 그 기간 평일에 곡을 배정할 수 있습니다.
         </p>
 
         {ranges.length === 0 && <EmptyNote>등록된 기간이 없습니다.</EmptyNote>}
@@ -2804,8 +1824,7 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
             <span>
               <b>빈칸 없이 처음부터 다시 채우기</b>
               <span style={styles.aiFieldHint}>
-                하루 1곡과 3곡이 뒤섞여 있으면 이걸 켜야 고르게 펴집니다.
-                <b> 곡이 예정보다 앞당겨질 수 있습니다</b> — 끄면 뒤로 미는 것만 합니다.
+                곡이 예정보다 앞당겨질 수 있습니다. 끄면 뒤로만 밀립니다.
               </span>
             </span>
           </label>
@@ -2814,11 +1833,7 @@ function ScheduleAdjustModal({ calendar, adminFetch, isMobile, onClose, onApplie
         {/* ── 건너뛸 날 ─────────────────────────────────────────────── */}
         <div style={styles.modalSectionLabel}>이 날은 방송 없음</div>
         <p style={styles.adjustLead}>
-          체크한 날에는 곡이 배정되지 않고, 그 뒤 곡들이 한 칸씩 밀립니다.
-          <b> 앞으로 당겨지지는 않습니다</b> — 이미 잡힌 곡이 예정보다 일찍 나가는 일은 없습니다.
-          <br />
-          한글날처럼 <b>이미 공휴일인 날</b>은 체크할 필요가 없습니다. 곡이 잡혀 있으면
-          <span style={{ color: "var(--ad-red-deep)" }}> ! 표시</span>로 나오고, 미리보기를 누르면 함께 밀려납니다.
+          체크한 날의 곡은 다음 방송일로 밀립니다. 공휴일은 체크하지 않아도 자동으로 밀립니다.
         </p>
 
         {days.length === 0 ? (
@@ -3047,9 +2062,7 @@ function ManualAddForm({ adminFetch, onAdded }) {
   return (
     <div>
       <p style={styles.hint}>
-        iTunes 검색에 안 잡히는 곡(국내 유통 계약 미체결 등)을 방송부가 직접 등록합니다.
-        여기서 등록한 곡은 학생 검토 절차 없이 <b>바로 승인(approved)</b> 상태로 들어가며,
-        곧바로 "목록" 탭이나 "달력" 탭에서 날짜 배정이 가능합니다.
+        검색에 안 나오는 곡을 직접 등록합니다. 검토 없이 바로 승인됩니다.
       </p>
 
       {message && (
@@ -3155,7 +2168,7 @@ function DangerZone({ adminFetch, onChange }) {
   return (
     <div>
       <div style={styles.dangerWarning}>
-        ⚠ 이 화면의 작업은 되돌릴 수 없습니다. 신청곡 데이터베이스 자체를 삭제하는 기능이며,
+        ⚠ 이 화면의 작업은 되돌릴 수 없습니다. 신청곡 데이터를 지우는 기능이며,
         비속어 사전은 영향을 받지 않습니다.
       </div>
 
@@ -3224,201 +2237,6 @@ function DangerZone({ adminFetch, onChange }) {
 }
 
 const styles = {
-  // ---------- 대시보드 ----------
-  dash: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 14,
-  },
-  heroCard: {
-    display: "flex",
-    justifyContent: "space-between",
-    gap: 16,
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 16,
-    padding: "22px 24px",
-  },
-  heroLabel: {
-    fontSize: 13,
-    color: "var(--ad-dim)",
-    fontWeight: 600,
-    marginBottom: 6,
-  },
-  heroValue: {
-    // 이 화면이 이끄는 단 하나의 숫자. 본문과 같은 sans를 그대로 쓰고 크기로만 위계를 만듭니다.
-    fontSize: 52,
-    fontWeight: 700,
-    lineHeight: 1,
-    letterSpacing: "-0.02em",
-    color: "var(--ad-ink)",
-  },
-  heroUnit: {
-    fontSize: 20,
-    fontWeight: 600,
-    color: "var(--ad-dim)",
-    marginLeft: 4,
-  },
-  heroSub: {
-    fontSize: 13,
-    color: "var(--ad-dim)",
-    marginTop: 10,
-  },
-  heroButton: {
-    flexShrink: 0,
-    background: "var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-    border: "none",
-    borderRadius: 10,
-    padding: "11px 18px",
-    fontSize: 14,
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-  statRow: {
-    display: "grid",
-    gap: 10,
-  },
-  statTile: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "flex-start",
-    gap: 4,
-    minWidth: 0,
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 14,
-    padding: "14px 16px",
-    cursor: "pointer",
-    textAlign: "left",
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    fontWeight: 600,
-  },
-  statValue: {
-    fontSize: 28,
-    fontWeight: 700,
-    lineHeight: 1.1,
-  },
-  statNote: {
-    fontSize: 11,
-    color: "var(--ad-dim)",
-  },
-  // 두 세로줄을 직접 만들어 패널을 나눠 담습니다(PanelColumns 참고).
-  // 같은 줄에 놓인 두 패널의 높이가 서로를 끌고 다니지 않아 빈칸도, 겹침도 없습니다.
-  panelColumns: {
-    display: "flex",
-    alignItems: "flex-start",
-    gap: 12,
-  },
-  panelColumn: {
-    flex: 1,
-    // flex 자식은 기본적으로 내용보다 작아지지 않습니다.
-    // 이게 없으면 긴 제목 하나가 컬럼을 밀어내 옆 컬럼과 겹쳐 보입니다.
-    minWidth: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: 12,
-  },
-  panel: {
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 14,
-    padding: 16,
-    minWidth: 0,
-  },
-  panelHead: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    // 제목이 길거나 배지·액션이 함께 있으면 좁은 폭에서 줄이 바뀝니다.
-    // rowGap이 없으면 바뀐 줄이 위 줄에 붙어 글자가 겹쳐 보입니다.
-    flexWrap: "wrap",
-    rowGap: 6,
-    marginBottom: 12,
-  },
-  panelTitle: {
-    fontSize: 14,
-    fontWeight: 700,
-    margin: 0,
-    minWidth: 0,
-    overflowWrap: "anywhere",
-  },
-  panelBadge: {
-    fontSize: 11,
-    fontWeight: 600,
-    color: "var(--ad-dim)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 999,
-    padding: "2px 8px",
-  },
-  panelAction: {
-    marginLeft: "auto",
-    flexShrink: 0,
-    background: "none",
-    border: "none",
-    color: "var(--ad-accent)",
-    fontSize: 12,
-    fontWeight: 600,
-    cursor: "pointer",
-    padding: 0,
-  },
-  panelBody: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-  },
-  songRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    padding: "8px 10px",
-    borderRadius: 10,
-    background: "var(--ad-sunken)",
-    minWidth: 0,
-  },
-  songRowHighlight: {
-    border: "1px solid var(--ad-accent)",
-    background: "rgba(255,180,84,0.08)",
-  },
-  songArt: {
-    width: 38,
-    height: 38,
-    borderRadius: 8,
-    objectFit: "cover",
-    flexShrink: 0,
-    border: "1px solid var(--ad-line)",
-  },
-  songTitleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    flexWrap: "wrap",
-  },
-  songTitle: {
-    fontSize: 13,
-    fontWeight: 600,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    // flex 자식은 기본적으로 내용보다 작아지지 않아서, 이게 없으면
-    // 제목이 긴 곡에서 말줄임이 안 걸리고 카드 밖으로 삐져나갑니다.
-    minWidth: 0,
-    // flexWrap된 부모(songTitleRow) 안에서도 남는 폭을 채운 뒤 말줄임되도록.
-    flex: "1 1 auto",
-    maxWidth: "100%",
-  },
-  songWarn: {
-    fontSize: 10,
-    fontWeight: 700,
-    color: "var(--ad-red)",
-    border: "1px solid var(--ad-red)",
-    borderRadius: 4,
-    padding: "0 5px",
-    flexShrink: 0,
-  },
   songMeta: {
     fontSize: 11,
     color: "var(--ad-dim)",
@@ -3437,27 +2255,6 @@ const styles = {
     fontSize: 12,
     fontWeight: 600,
     cursor: "pointer",
-  },
-  rowApprove: {
-    flexShrink: 0,
-    background: "var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-    border: "none",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontSize: 12,
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-  moreButton: {
-    background: "none",
-    border: "none",
-    color: "var(--ad-accent)",
-    fontSize: 12,
-    fontWeight: 600,
-    cursor: "pointer",
-    padding: "6px 0 0",
-    textAlign: "left",
   },
   emptyNote: {
     fontSize: 12,
@@ -3496,7 +2293,6 @@ const styles = {
     color: "var(--ad-ink)",
     fontSize: 15,
     marginBottom: 12,
-    outline: "none",
   },
   primaryButton: {
     width: "100%",
@@ -3514,49 +2310,6 @@ const styles = {
     fontSize: 13,
     marginBottom: 10,
   },
-  page: {
-    // 헤더까지 포함한 바깥 폭. 항상 이 값이라 탭을 옮겨도 메뉴바가 안 움직입니다.
-    // 본문만 view에 따라 좁아집니다(WIDE_VIEWS 참고).
-    maxWidth: 1080,
-    margin: "0 auto",
-  },
-  dashHeader: {
-    display: "flex",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: 12,
-    marginBottom: 24,
-  },
-  tabRow: {
-    display: "flex",
-    gap: 6,
-    // 탭이 7개 + 로그아웃이라 좁은 폭에서는 반드시 두 줄이 됩니다.
-    flexWrap: "wrap",
-    rowGap: 6,
-  },
-  onAirBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 8,
-    // 이게 없으면 좁은 폭에서 "ON AIR · 방송부 관 / 리" 로 줄바꿈되어
-    // 알약 테두리가 두세 줄로 늘어납니다. 짧은 라벨이라 줄바꿈할 이유가 없습니다.
-    whiteSpace: "nowrap",
-    flexShrink: 0,
-    fontFamily: "var(--ad-mono)",
-    fontSize: 12,
-    fontWeight: 700,
-    letterSpacing: "0.14em",
-    color: "var(--ad-accent-deep)",
-    border: "1px solid var(--ad-accent)",
-    borderRadius: 999,
-    padding: "5px 12px",
-  },
-  onAirDot: {
-    width: 6,
-    height: 6,
-    borderRadius: "50%",
-    background: "var(--ad-accent)",
-  },
   linkButton: {
     background: "none",
     border: "1px solid var(--ad-line)",
@@ -3566,39 +2319,6 @@ const styles = {
     fontWeight: 600,
     borderRadius: 8,
     padding: "8px 14px",
-  },
-  linkButtonActive: {
-    background: "var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-    border: "1px solid var(--ad-accent)",
-  },
-  filterRow: {
-    display: "flex",
-    gap: 6,
-    flexWrap: "wrap",
-    marginBottom: 20,
-  },
-  filterButton: {
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-dim)",
-    borderRadius: 999,
-    padding: "7px 14px",
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-  },
-  filterButtonActive: {
-    background: "var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-    border: "1px solid var(--ad-accent)",
-  },
-  filterCount: {
-    fontSize: 11,
-    opacity: 0.8,
   },
   hint: {
     color: "var(--ad-dim)",
@@ -3622,125 +2342,6 @@ const styles = {
     flexDirection: "column",
     gap: 14,
   },
-  card: {
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 14,
-    padding: 16,
-  },
-  cardTop: {
-    display: "flex",
-    gap: 12,
-    marginBottom: 10,
-  },
-  albumArt: {
-    width: 56,
-    height: 56,
-    borderRadius: 8,
-    objectFit: "cover",
-    flexShrink: 0,
-  },
-  cardTitleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    flexWrap: "wrap",
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: 700,
-    // 공백 없는 긴 제목(예: "Pneumono..._Extended_Remastered_Version")은
-    // 기본 규칙으로는 어디서도 끊기지 않아 카드를 뚫고 나갑니다.
-    // 실측: 375px 모바일에서 문서 폭이 725px로 늘어나 화면 전체에 가로 스크롤이 생겼습니다.
-    // SongRow의 songTitle은 말줄임(ellipsis)으로 처리했지만, 방송부는 제목 전체를 읽고
-    // 승인 여부를 판단해야 하므로 여기서는 자르지 않고 줄바꿈시킵니다.
-    overflowWrap: "anywhere",
-    minWidth: 0,
-  },
-  sortBar: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    flexWrap: "wrap",
-    marginBottom: 12,
-  },
-  sortLabel: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    marginRight: 2,
-  },
-  sortButton: {
-    background: "none",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-dim)",
-    borderRadius: 999,
-    padding: "5px 12px",
-    fontSize: 12,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  sortButtonActive: {
-    background: "var(--ad-accent)",
-    border: "1px solid var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-  },
-  countBadge: {
-    fontSize: 10,
-    fontWeight: 700,
-    background: "rgba(255,180,84,0.15)",
-    color: "var(--ad-accent)",
-    border: "1px solid var(--ad-accent)",
-    borderRadius: 4,
-    padding: "1px 6px",
-    flexShrink: 0,
-  },
-  groupHint: {
-    fontSize: 11,
-    color: "var(--ad-accent)",
-    marginTop: 6,
-  },
-  groupNotice: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 10,
-    padding: "9px 14px",
-    margin: "0 0 14px",
-    lineHeight: 1.6,
-  },
-  manualBadge: {
-    fontSize: 10,
-    fontWeight: 700,
-    background: "rgba(95,208,167,0.15)",
-    color: "var(--ad-accent)",
-    borderRadius: 4,
-    padding: "2px 6px",
-  },
-  cardArtist: {
-    fontSize: 13,
-    color: "var(--ad-dim)",
-    overflowWrap: "anywhere",
-  },
-  cardMeta: {
-    fontSize: 11,
-    color: "var(--ad-dim)",
-    marginTop: 4,
-  },
-  // 재방송 경고. "확인 필요"(빨강)와 성격이 달라 색을 구분합니다.
-  // 빨강은 "부적절할 수 있음", 주황은 "괜찮지만 중복임" — 방송부가 둘을 헷갈리면 안 됩니다.
-  // AI 사전심사 배지. 기존 "확인 필요"(메타데이터 기반)와 색을 나눠서
-  // 어느 쪽이 걸렸는지 한눈에 구분되게 합니다.
-  aiBox: {
-    fontSize: 12,
-    lineHeight: 1.5,
-    color: "var(--ad-amber-deep)",
-    background: "var(--ad-amber-soft)",
-    border: "1px solid var(--ad-amber-deep)",
-    borderRadius: 8,
-    padding: "8px 10px",
-    marginTop: 8,
-  },
   aiSourceRow: {
     display: "flex",
     alignItems: "center",
@@ -3751,27 +2352,6 @@ const styles = {
     borderTop: "1px solid currentColor",
     // 위 경고 문구와 같은 색을 쓰되 구분선은 흐리게. 근거는 보조 정보입니다.
     opacity: 0.85,
-  },
-  aiSourceLabel: {
-    fontFamily: "var(--ad-mono)",
-    fontSize: 10,
-    letterSpacing: "0.08em",
-    opacity: 0.75,
-  },
-  aiSourceLink: {
-    fontSize: 11.5,
-    color: "inherit",
-    textDecoration: "underline",
-    textUnderlineOffset: 2,
-    maxWidth: 220,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  aiBoxBlock: {
-    color: "var(--ad-red-deep)",
-    background: "var(--ad-red-soft)",
-    border: "1px solid var(--ad-red)",
   },
   // ---------- AI 자동심사 탭 ----------
   aiWrap: {
@@ -4007,7 +2587,6 @@ const styles = {
     borderRadius: 9,
     padding: "10px 12px",
     fontSize: 14,
-    outline: "none",
     minWidth: 0,
   },
   aiToggleRow: {
@@ -4124,80 +2703,6 @@ const styles = {
     paddingTop: 14,
     borderTop: "1px solid var(--ad-line)",
   },
-  aiCountRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: 14,
-    marginBottom: 8,
-  },
-  aiCount: {
-    fontSize: 13,
-    color: "var(--ad-dim)",
-  },
-  aiButton: {
-    width: "100%",
-    background: "var(--ad-accent)",
-    color: "var(--ad-on-accent)",
-    border: "none",
-    borderRadius: 10,
-    padding: "11px 0",
-    fontSize: 14,
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-  rebroadcastBox: {
-    background: "rgba(255,180,84,0.12)",
-    border: "1px solid var(--ad-accent)",
-    color: "var(--ad-accent)",
-    borderRadius: 8,
-    padding: "8px 12px",
-    fontSize: 12,
-    marginBottom: 10,
-    fontWeight: 600,
-  },
-  rebroadcastHint: {
-    marginTop: 4,
-    fontSize: 11,
-    fontWeight: 400,
-    lineHeight: 1.6,
-    color: "var(--ad-dim)",
-  },
-  rowGhostButton: {
-    flexShrink: 0,
-    background: "transparent",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-dim)",
-    borderRadius: 7,
-    padding: "5px 10px",
-    fontSize: 12,
-    cursor: "pointer",
-  },
-  warningBox: {
-    background: "rgba(255,90,78,0.12)",
-    border: "1px solid var(--ad-red)",
-    color: "var(--ad-red)",
-    borderRadius: 8,
-    padding: "8px 12px",
-    fontSize: 12,
-    marginBottom: 10,
-    fontWeight: 600,
-  },
-  previewWrap: {
-    // 위쪽 경고 박스(재방송·AI 판정·확인 필요)와 붙어 보이지 않도록 한 칸 띄웁니다.
-    // 경고끼리는 8px로 붙여 한 덩어리로 읽히게 두고, 플레이어는 성격이 달라 더 벌립니다.
-    marginTop: 16,
-    marginBottom: 16,
-  },
-  noPreview: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    marginBottom: 12,
-  },
-  actionRow: {
-    display: "flex",
-    gap: 8,
-    marginBottom: 8,
-  },
   approveButton: {
     background: "var(--ad-accent)",
     color: "var(--ad-on-accent)",
@@ -4218,35 +2723,6 @@ const styles = {
     fontWeight: 700,
     cursor: "pointer",
   },
-  rejectRow: {
-    display: "flex",
-    gap: 8,
-    marginBottom: 10,
-  },
-  presetRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: 6,
-    marginBottom: 8,
-  },
-  presetButton: {
-    background: "none",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-dim)",
-    borderRadius: 999,
-    padding: "5px 11px",
-    fontSize: 12,
-    cursor: "pointer",
-  },
-  presetButtonActive: {
-    border: "1px solid var(--ad-red)",
-    color: "var(--ad-red)",
-  },
-  rejectHint: {
-    fontSize: 11,
-    color: "var(--ad-dim)",
-    margin: "0 0 8px",
-  },
   scheduleRow: {
     display: "flex",
     gap: 8,
@@ -4261,7 +2737,6 @@ const styles = {
     padding: "9px 12px",
     color: "var(--ad-ink)",
     fontSize: 13,
-    outline: "none",
   },
   scheduleButton: {
     background: "var(--ad-accent)",
@@ -4273,31 +2748,6 @@ const styles = {
     fontWeight: 700,
     cursor: "pointer",
   },
-  playedButton: {
-    background: "none",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-dim)",
-    borderRadius: 8,
-    padding: "9px 14px",
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  decidedTag: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    fontWeight: 600,
-    padding: "8px 0 0",
-  },
-  deleteRow: {
-    marginTop: 10,
-    paddingTop: 10,
-    borderTop: "1px solid var(--ad-line)",
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    flexWrap: "wrap",
-  },
   deleteLinkButton: {
     background: "none",
     border: "none",
@@ -4306,10 +2756,6 @@ const styles = {
     cursor: "pointer",
     textDecoration: "underline",
     padding: 0,
-  },
-  deleteConfirmText: {
-    fontSize: 12,
-    color: "var(--ad-red)",
   },
   deleteConfirmButton: {
     background: "var(--ad-red)",
@@ -4330,38 +2776,6 @@ const styles = {
     borderRadius: 10,
     padding: "10px 14px",
     fontSize: 14,
-  },
-  calendarHeader: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  calendarTitle: {
-    fontFamily: "var(--ad-mono)",
-    fontSize: 16,
-    fontWeight: 700,
-  },
-  // ---------- 일정 조정 ----------
-  calendarToolRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    flexWrap: "wrap",
-    rowGap: 8,
-    marginBottom: 12,
-  },
-  calendarAdjustButton: {
-    flexShrink: 0,
-    border: "1px solid var(--ad-line-strong)",
-    background: "var(--ad-surface)",
-    color: "var(--ad-ink-2)",
-    borderRadius: 10,
-    padding: "9px 16px",
-    fontSize: 13.5,
-    fontWeight: 600,
-    cursor: "pointer",
-    minHeight: 40,
   },
   adjustLead: {
     fontSize: 12.5,
@@ -4528,12 +2942,6 @@ const styles = {
     lineHeight: 1.6,
     margin: "10px 0 0",
   },
-  calendarHint: {
-    fontSize: 12,
-    color: "var(--ad-dim)",
-    lineHeight: 1.6,
-    margin: "0 0 12px",
-  },
   calendarGrid: {
     display: "grid",
     gridTemplateColumns: "repeat(7, 1fr)",
@@ -4563,7 +2971,7 @@ const styles = {
   },
   calendarCellToday: {
     border: "1px solid var(--ad-accent)",
-    background: "rgba(255,180,84,0.08)",
+    background: "var(--ad-surface)",
   },
   // 지난 날짜인데 완료 처리가 남아 있는 칸. 눈에 띄어야 밀린 게 쌓이지 않습니다.
   calendarCellOverdue: {
@@ -4598,7 +3006,7 @@ const styles = {
     whiteSpace: "nowrap",
   },
   calendarCellPast: {
-    opacity: 0.62,
+    background: "var(--ad-sunken)",
   },
   calendarDayRow: {
     display: "flex",
@@ -4622,10 +3030,14 @@ const styles = {
     borderRadius: 999,
     padding: "0 5px",
   },
+  calendarSongTagPlayed: {
+    background: "var(--ad-bg)",
+    color: "var(--ad-dim)",
+  },
   calendarSongTag: {
-    fontSize: 11,
-    background: "rgba(255,180,84,0.15)",
-    color: "var(--ad-accent)",
+    fontSize: 12,
+    background: "var(--ad-accent-soft)",
+    color: "var(--ad-accent-deep)",
     borderRadius: 5,
     padding: "2px 5px",
     overflow: "hidden",
@@ -4675,7 +3087,7 @@ const styles = {
   modalOverlay: {
     position: "fixed",
     inset: 0,
-    background: "rgba(0,0,0,0.6)",
+    background: "rgba(23, 28, 34, 0.45)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -4754,7 +3166,7 @@ const styles = {
     minWidth: 0,
   },
   dangerWarning: {
-    background: "rgba(255,90,78,0.1)",
+    background: "var(--ad-red-soft)",
     border: "1px solid var(--ad-red)",
     color: "var(--ad-red)",
     borderRadius: 10,
@@ -4812,43 +3224,8 @@ const styles = {
     padding: "10px 12px",
     color: "var(--ad-ink)",
     fontSize: 14,
-    outline: "none",
   },
 
-  // ---------- 방송 순서 탭 ----------
-  queueWrap: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 12,
-  },
-  queueSummary: {
-    fontSize: 13,
-    color: "var(--ad-dim)",
-    lineHeight: 1.6,
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 10,
-    padding: "11px 14px",
-  },
-  queueDay: {
-    background: "var(--ad-surface)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 14,
-    padding: 16,
-    minWidth: 0,
-  },
-  queueDayHead: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    flexWrap: "wrap",
-    rowGap: 6,
-    marginBottom: 10,
-  },
-  queueDayDate: {
-    fontSize: 14,
-    fontWeight: 700,
-  },
   queueDayClosed: {
     fontSize: 11,
     fontWeight: 700,
@@ -4875,60 +3252,6 @@ const styles = {
     padding: "2px 9px",
     flexShrink: 0,
   },
-  queueDayCount: {
-    fontSize: 11,
-    fontWeight: 600,
-    color: "var(--ad-dim)",
-    border: "1px solid var(--ad-line)",
-    borderRadius: 999,
-    padding: "2px 8px",
-    flexShrink: 0,
-  },
-  queueDayDone: {
-    marginLeft: "auto",
-    flexShrink: 0,
-    background: "none",
-    border: "1px solid var(--ad-line)",
-    color: "var(--ad-accent)",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontSize: 12,
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  queueList: {
-    listStyle: "none",
-    padding: 0,
-    margin: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: 6,
-  },
-  queueRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    padding: "8px 10px",
-    borderRadius: 10,
-    background: "var(--ad-sunken)",
-    minWidth: 0,
-  },
-  queueRowMain: {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    flex: 1,
-    minWidth: 0,
-    width: "100%",
-  },
-  queueNum: {
-    flexShrink: 0,
-    width: 22,
-    textAlign: "center",
-    fontSize: 12,
-    fontWeight: 700,
-    color: "var(--ad-accent)",
-  },
   queueTitle: {
     fontSize: 13,
     fontWeight: 600,
@@ -4936,21 +3259,5 @@ const styles = {
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
     minWidth: 0,
-  },
-  queueOverdueBlock: {
-    marginTop: 10,
-  },
-  queueOverdueHead: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    flexWrap: "wrap",
-    rowGap: 6,
-    marginBottom: 6,
-  },
-  queueOverdueDate: {
-    fontSize: 12,
-    fontWeight: 600,
-    color: "var(--ad-dim)",
   },
 };

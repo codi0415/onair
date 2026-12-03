@@ -30,7 +30,7 @@ export async function PATCH(request, { params }) {
   } catch {
     return bad("요청 형식이 올바르지 않습니다.");
   }
-  const { status, scheduledDate, rejectReason, reviewedBy } = body;
+  const { status, scheduledDate, rejectReason, reviewedBy, notify } = body;
 
   if (status !== undefined && !ALLOWED_STATUS.includes(status)) {
     return bad("잘못된 상태값입니다.");
@@ -86,8 +86,9 @@ export async function PATCH(request, { params }) {
   });
 
   // 상태가 실제로 "바뀐" 경우에만 메일을 보냅니다.
+  // notify: false = 잘못 누른 걸 되돌리는 중. 이때 결과 메일이 또 가면 학생이 헷갈립니다.
   let mail = null;
-  if (status && status !== previousStatus) {
+  if (status && status !== previousStatus && notify !== false) {
     mail = await sendStatusEmail(data);
     if (mail.error) console.error("결과 메일 발송 실패:", mail.error);
   }

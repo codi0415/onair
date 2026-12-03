@@ -14,7 +14,9 @@ const NO_STORE = { "Cache-Control": "no-store" };
 // "한 사람당 한 번"을 지킬 방법이 없기 때문입니다.
 export async function GET(request) {
   const studentId = getStudent(request);
-  if (!studentId) return NextResponse.json({ notice: null }, { headers: NO_STORE });
+  if (!studentId || !ACTIVE_NOTICE) {
+    return NextResponse.json({ notice: null }, { headers: NO_STORE });
+  }
 
   const { data, error } = await supabaseAdmin
     .from("notice_acks")
@@ -45,6 +47,8 @@ export async function POST(request) {
   if (!studentId) {
     return NextResponse.json({ error: "로그인이 필요합니다." }, { status: 401, headers: NO_STORE });
   }
+
+  if (!ACTIVE_NOTICE) return NextResponse.json({ ok: true }, { headers: NO_STORE });
 
   const { error } = await supabaseAdmin
     .from("notice_acks")
