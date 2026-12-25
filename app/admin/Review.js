@@ -1,19 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import AudioPreview from "@/app/components/AudioPreview";
-import { buildBroadcastIndex, groupBySong, songKey } from "@/lib/songKey";
-import { Art, SortSelect, friendlyDate, localDateKey, sortGroups } from "./shared";
+import { useEffect, useRef, useState } from "react";
+import Cover, { PlayCover } from "@/app/components/Cover";
+import { seekPreview, stopPreview, usePreview } from "@/app/components/player";
+import { monthDay } from "@/lib/dates";
+import { kstDateKey } from "@/lib/kstWeek";
+import { hostOf, requesters } from "./shared";
 
-const FILTERS = [
-  { key: "pending", label: "검토 대기" },
-  { key: "approved", label: "날짜 미정" },
-  { key: "scheduled", label: "방송 예정" },
-  { key: "played", label: "방송 완료" },
-  { key: "rejected", label: "반려" },
-];
-
-// 반려 사유 프리셋. 학생에게 메일로 그대로 나가는 문구라 존댓말/완결된 문장으로 씁니다.
+// 학생에게 그대로 보이는 문구라 완결된 문장으로 씁니다.
 const REJECT_PRESETS = [
   "가사에 부적절한 표현이 있습니다",
   "아침 방송 분위기와 맞지 않습니다",
@@ -21,390 +15,229 @@ const REJECT_PRESETS = [
   "음원을 확인할 수 없어 검토가 어렵습니다",
   "신청이 몰려 이번에는 반영하지 못했습니다",
 ];
-const MAX_REASON = 200; // 서버 상한과 같은 값
 
-// 출처 링크에 제목이 없을 때 대신 보여줄 도메인.
-function hostOf(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "출처";
-  }
-}
+// 한 곡씩 듣고 정합니다. 승인이나 반려를 누르면 바로 다음 곡이 올라옵니다.
+export default function Review({ queue, onUpdate, onPlan }) {
+  const [currentId, setCurrentId] = useState(null);
+  const [bulkAsk, setBulkAsk] = useState(false);
 
-// 이 곡을 승인하기 전에 봐야 할 것들. 줄에는 짧은 꼬리표로, 펼치면 이유까지 보여줍니다.
-function warningsFor(group, { broadcastIndex, screening, todayKey }) {
-  const r = group[0];
-  const out = [];
-  if (r.status === "rejected" || r.status === "played") return out;
-
-  // AI 판정은 실제 자료를 찾아보고 낸 것(grounded)만 씁니다. 추측으로 낸 값을 믿고
-  // 반려하면 학생만 손해입니다. "문제 없음"은 알릴 필요가 없어 표시하지 않습니다.
-  const ai = screening?.get(songKey(r.title, r.artist));
-  if (ai?.grounded && ai.verdict !== "ok") {
-    out.push({
-      key: "ai",
-      bad: ai.verdict === "block",
-      label: ai.verdict === "block" ? "AI: 부적절" : "AI: 확인 권장",
-      text: ai.reason || "AI가 확인을 권한 곡입니다.",
-      sources: ai.sources,
-    });
+  if (!queue) return <p className="empty">불러오는 중</p>;
+  if (queue.length === 0) {
+    return (
+      <div className="blank">
+        <h1>심사할 신청이 없습니다</h1>
+        <p>새 신청이 들어오면 여기에 바로 나타납니다.</p>
+        <button className="btn" onClick={onPlan}>
+          편성 보기
+        </button>
+      </div>
+    );
   }
 
-  if (group.some((x) => x.needs_review)) {
-    const why = [];
-    if (group.some((x) => x.itunes_explicit)) why.push("음원 사이트에 19금으로 표시된 곡");
-    if (group.some((x) => x.musixmatch_explicit)) why.push("가사 사이트에 19금으로 표시된 곡");
-    const kw = group.find((x) => x.keyword_flag);
-    if (kw) why.push(kw.keyword_flag_reason || "비속어 사전에 걸린 곡");
-    out.push({ key: "review", bad: true, label: "확인 필요", text: why.join(" · ") || "직접 들어 보고 결정해 주세요." });
-  }
+  const index = Math.max(0, queue.findIndex((x) => x.id === currentId));
+  const current = queue[index];
+  const clean = queue.filter((x) => x.warnings.length === 0);
 
-  // 배정일이 지난 scheduled는 그 자신이 방송 기록이라 경고하지 않습니다.
-  const isRecord = r.status === "scheduled" && r.scheduled_date < todayKey;
-  const aired = !isRecord && broadcastIndex.get(songKey(r.title, r.artist));
-  if (aired) {
-    out.push({
-      key: "aired",
-      label: "이미 방송됨",
-      text: aired.date ? `${friendlyDate(aired.date)}에 방송한 곡입니다.` : "전에 방송한 곡입니다.",
-    });
-  }
-  return out;
-}
-
-export default function Review({ requests, screening, filter, onFilter, onUpdate, onDelete }) {
-  const [sort, setSort] = useState("oldest");
-  const [onlyFlagged, setOnlyFlagged] = useState(false);
-  const [picked, setPicked] = useState(() => new Set());
-  const [openId, setOpenId] = useState(null);
-
-  if (requests === null) return <p className="ad-note">불러오는 중…</p>;
-
-  const todayKey = localDateKey(new Date());
-  const context = { todayKey, screening, broadcastIndex: buildBroadcastIndex(requests, todayKey) };
-  // 같은 곡을 신청한 건들을 한 줄로. 방송은 한 번만 나가므로 처리도 한 번이면 됩니다.
-  const all = sortGroups(groupBySong(requests.filter((r) => r.status === filter)), sort).map(
-    (group) => ({ id: group[0].id, group, warnings: warningsFor(group, context) })
-  );
-  const isPending = filter === "pending";
-  const flaggedCount = all.filter((x) => x.warnings.length > 0).length;
-  const rows = onlyFlagged && flaggedCount > 0 ? all.filter((x) => x.warnings.length > 0) : all;
-
-  // 일괄 승인은 경고 없는 곡만 대상입니다. 경고가 붙은 곡은 하나씩 보고 결정해야 합니다.
-  const clean = isPending ? rows.filter((x) => x.warnings.length === 0) : [];
-  const chosen = rows.filter((x) => picked.has(x.id));
-  const allPicked = clean.length > 0 && clean.every((x) => picked.has(x.id));
-
-  function changeFilter(key) {
-    onFilter(key);
-    setPicked(new Set());
-    setOpenId(null);
-    setOnlyFlagged(false);
-  }
-
-  function toggle(id) {
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
+  function decide(payload, message) {
+    stopPreview();
+    setCurrentId((queue[index + 1] || queue[index - 1])?.id || null);
+    onUpdate(current.group.map((r) => r.id), payload, message);
   }
 
   return (
-    <div className="ad-stack">
-      <div className="ad-toolbar">
-        <div className="ad-seg">
-          {FILTERS.map((f) => (
-            <button key={f.key} aria-pressed={filter === f.key} onClick={() => changeFilter(f.key)}>
-              {f.label}{" "}
-              <small>{groupBySong(requests.filter((r) => r.status === f.key)).length}</small>
-            </button>
-          ))}
-        </div>
-        <SortSelect value={sort} onChange={setSort} />
-      </div>
+    <div className="review">
+      <Card
+        key={current.id}
+        item={current}
+        position={`${index + 1} / ${queue.length}`}
+        onSkip={queue.length > 1 ? () => setCurrentId(queue[(index + 1) % queue.length].id) : null}
+        onDecide={decide}
+      />
 
-      <section className="ad-card ad-card-flush">
-        {isPending && rows.length > 0 && (
-          <div className="ad-bulk">
-            <label>
-              <input
-                type="checkbox"
-                checked={allPicked}
-                disabled={clean.length === 0}
-                onChange={() => setPicked(allPicked ? new Set() : new Set(clean.map((x) => x.id)))}
-              />
-              경고 없는 {clean.length}곡 모두 선택
-            </label>
-            {flaggedCount > 0 && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={onlyFlagged}
-                  onChange={(e) => {
-                    setOnlyFlagged(e.target.checked);
-                    setPicked(new Set());
-                  }}
-                />
-                경고 있는 {flaggedCount}곡만 보기
-              </label>
-            )}
-            {chosen.length > 0 && (
+      <aside className="queue">
+        <h2>
+          심사할 곡 <span>{queue.length}</span>
+        </h2>
+        {clean.length > 1 &&
+          (bulkAsk ? (
+            <div className="queue-bulk">
+              <p>경고가 없는 {clean.length}곡을 모두 승인할까요?</p>
               <button
-                className="ad-btn ad-btn-main ad-push"
+                className="btn btn-main btn-sm"
                 onClick={() => {
+                  setBulkAsk(false);
                   onUpdate(
-                    chosen.flatMap((x) => x.group.map((r) => r.id)),
+                    clean.flatMap((x) => x.group.map((r) => r.id)),
                     { status: "approved" },
-                    `${chosen.length}곡을 승인했습니다`
+                    `${clean.length}곡을 승인했습니다`
                   );
-                  setPicked(new Set());
                 }}
               >
-                {chosen.length}곡 승인
+                {clean.length}곡 승인
               </button>
-            )}
-          </div>
-        )}
-
-        {rows.length === 0 && <p className="ad-note ad-pad">해당하는 곡이 없습니다.</p>}
-
-        <ul className="ad-list">
-          {rows.map((row) => (
-            <Row
-              key={row.id}
-              {...row}
-              picked={picked.has(row.id)}
-              onPick={isPending ? () => toggle(row.id) : null}
-              open={openId === row.id}
-              onToggle={() => setOpenId(openId === row.id ? null : row.id)}
-              onUpdate={onUpdate}
-              onDelete={onDelete}
-            />
+              <button className="btn btn-plain btn-sm" onClick={() => setBulkAsk(false)}>
+                취소
+              </button>
+            </div>
+          ) : (
+            <button className="btn btn-wide btn-sm" onClick={() => setBulkAsk(true)}>
+              경고 없는 {clean.length}곡 한 번에 승인
+            </button>
+          ))}
+        <ul>
+          {queue.map((x) => (
+            <li key={x.id}>
+              <button
+                aria-current={x.id === current.id ? "true" : undefined}
+                onClick={() => {
+                  setCurrentId(x.id);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              >
+                <Cover src={x.group[0].album_image_url} title={x.group[0].title} />
+                <span className="song">
+                  <b>{x.group[0].title}</b>
+                  <span>{x.group[0].artist}</span>
+                  {x.warnings.map((w) => (
+                    <em key={w.label} className={w.bad ? "tag tag-bad" : "tag tag-warn"}>
+                      {w.label}
+                    </em>
+                  ))}
+                </span>
+              </button>
+            </li>
           ))}
         </ul>
-      </section>
+      </aside>
     </div>
   );
 }
 
-function Row({ group, warnings, picked, onPick, open, onToggle, onUpdate, onDelete }) {
+function Card({ item, position, onSkip, onDecide }) {
+  const { group, warnings } = item;
   const r = group[0];
-  const ids = group.map((x) => x.id);
-  const byStaff = r.student_id === "방송부";
-  const who = byStaff
-    ? "방송부 등록"
-    : group.length > 1
-    ? `${group.length}명 신청`
-    : r.student_id;
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+  const form = useRef(null);
+  const find = (q) => encodeURIComponent(`${r.title} ${r.artist} ${q}`.trim());
+
+  useEffect(() => stopPreview, []);
+  useEffect(() => {
+    if (rejecting) form.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [rejecting]);
 
   return (
-    <li className="ad-item">
-      <div className="ad-itemrow">
-        {onPick && (
-          <input type="checkbox" checked={picked} onChange={onPick} aria-label={`${r.title} 선택`} />
-        )}
-        <button className="ad-itemmain" onClick={onToggle} aria-expanded={open}>
-          <Art src={r.album_image_url} title={r.title} />
-          <span className="ad-songtext">
-            <b>{r.title}</b>
-            <span>
-              {r.artist} · {who}
-              {r.scheduled_date ? ` · ${friendlyDate(r.scheduled_date)}` : ""}
-            </span>
-            {warnings.length > 0 && (
-              <span className="ad-tags">
-                {warnings.map((w) => (
-                  <span key={w.key} className={`ad-tag ${w.bad ? "ad-tag-bad" : "ad-tag-warn"}`}>
-                    {w.label}
-                  </span>
-                ))}
-              </span>
-            )}
-          </span>
-        </button>
-        {r.status === "pending" && (
-          <>
-            <div className="ad-preview">
-              {r.preview_url ? <AudioPreview src={r.preview_url} /> : <span>미리듣기 없음</span>}
-            </div>
-            <div className="ad-decide">
-              <button
-                className="ad-btn ad-btn-main"
-                onClick={() => onUpdate(ids, { status: "approved" }, `‘${r.title}’ 승인했습니다`)}
-              >
-                승인
-              </button>
-              <button className="ad-btn" onClick={onToggle}>
-                반려
-              </button>
-            </div>
-          </>
-        )}
-        {r.status !== "pending" && (
-          <button className="ad-btn" onClick={onToggle}>
-            {open ? "접기" : "관리"}
-          </button>
-        )}
+    <article className="case">
+      <div className="case-cover">
+        <PlayCover src={r.album_image_url} title={r.title} preview={r.preview_url} size={600} />
+        {r.preview_url ? <Seek src={r.preview_url} /> : <p className="fine">미리듣기가 없는 곡입니다</p>}
       </div>
 
-      {open && (
-        <Details r={r} group={group} warnings={warnings} onUpdate={onUpdate} onDelete={onDelete} />
-      )}
-    </li>
-  );
-}
-
-function Details({ r, group, warnings, onUpdate, onDelete }) {
-  const ids = group.map((x) => x.id);
-  const [date, setDate] = useState(r.scheduled_date || "");
-  const [reason, setReason] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const back = (status, scheduledDate, message) =>
-    onUpdate(ids, { status, scheduledDate, rejectReason: "", notify: false }, message);
-
-  return (
-    <div className="ad-details">
-      {warnings.map((w) => (
-        <p key={w.key} className="ad-warntext">
-          <b>{w.label}</b> {w.text}
-          {w.sources?.slice(0, 3).map((s, i) => (
-            <a key={s.url || i} href={s.url} target="_blank" rel="noopener noreferrer">
-              {s.title || hostOf(s.url)}
-            </a>
-          ))}
+      <div className="case-body">
+        <p className="case-pos">
+          {position}
+          {onSkip && (
+            <button className="link" onClick={onSkip}>
+              나중에 정하기
+            </button>
+          )}
         </p>
-      ))}
+        <h1>{r.title}</h1>
+        <p className="case-artist">{r.artist}</p>
+        <p className="case-who">
+          {requesters(group)}, {monthDay(kstDateKey(r.created_at))} 신청
+        </p>
 
-      {r.status === "pending" && (
-        <>
-          <div className="ad-actions">
-            {REJECT_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                className="ad-chip"
-                aria-pressed={reason === preset}
-                onClick={() => setReason(preset)}
-              >
-                {preset}
-              </button>
+        {warnings.length > 0 && (
+          <ul className="case-warn">
+            {warnings.map((w) => (
+              <li key={w.label} className={w.bad ? "bad" : ""}>
+                <b>{w.label}</b> {w.text}
+                {w.sources?.slice(0, 3).map((s, i) => (
+                  <a key={s.url || i} href={s.url} target="_blank" rel="noopener noreferrer">
+                    {s.title || hostOf(s.url)}
+                  </a>
+                ))}
+              </li>
             ))}
-          </div>
-          <div className="ad-actions">
+          </ul>
+        )}
+
+        <p className="case-links">
+          <a href={`https://www.google.com/search?q=${find("가사")}`} target="_blank" rel="noopener noreferrer">
+            가사 찾기
+          </a>
+          <a href={`https://www.youtube.com/results?search_query=${find("")}`} target="_blank" rel="noopener noreferrer">
+            유튜브에서 전곡 듣기
+          </a>
+        </p>
+
+        {rejecting ? (
+          <form
+            ref={form}
+            className="reject"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onDecide({ status: "rejected", rejectReason: reason.trim() }, `‘${r.title}’ 반려했습니다`);
+            }}
+          >
+            <p>학생에게 보일 사유를 고르거나 직접 써 주세요.</p>
+            <div className="chips">
+              {REJECT_PRESETS.map((p) => (
+                <button key={p} type="button" aria-pressed={reason === p} onClick={() => setReason(p)}>
+                  {p}
+                </button>
+              ))}
+            </div>
             <input
-              className="ad-input"
+              className="input"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              maxLength={MAX_REASON}
-              placeholder="반려 사유 (학생에게 메일로 그대로 갑니다)"
+              maxLength={200}
               aria-label="반려 사유"
+              placeholder="반려 사유"
             />
+            <div className="case-decide">
+              <button type="button" className="btn btn-big" onClick={() => setRejecting(false)}>
+                돌아가기
+              </button>
+              <button className="btn btn-bad btn-big" disabled={!reason.trim()}>
+                반려하기
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="case-decide">
+            <button className="btn btn-big" onClick={() => setRejecting(true)}>
+              반려
+            </button>
             <button
-              className="ad-btn ad-btn-bad"
-              disabled={!reason.trim()}
-              onClick={() =>
-                onUpdate(
-                  ids,
-                  { status: "rejected", rejectReason: reason.trim() },
-                  `‘${r.title}’ 반려했습니다`
-                )
-              }
+              className="btn btn-main btn-big"
+              onClick={() => onDecide({ status: "approved" }, `‘${r.title}’ 승인했습니다`)}
             >
-              반려하기
+              승인
             </button>
           </div>
-        </>
-      )}
-
-      {(r.status === "approved" || r.status === "scheduled") && (
-        <div className="ad-actions">
-          <input
-            className="ad-input ad-input-date"
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            aria-label="방송 날짜"
-          />
-          <button
-            className="ad-btn ad-btn-main"
-            disabled={!date || date === r.scheduled_date}
-            onClick={() =>
-              onUpdate(
-                ids,
-                { status: "scheduled", scheduledDate: date },
-                `${friendlyDate(date)}로 정했습니다`
-              )
-            }
-          >
-            {r.status === "scheduled" ? "날짜 변경" : "이 날짜로 배정"}
-          </button>
-          {r.status === "scheduled" && (
-            <>
-              <button
-                className="ad-btn"
-                onClick={() => onUpdate(ids, { status: "played" }, "방송 완료로 바꿨습니다")}
-              >
-                방송 완료
-              </button>
-              <button
-                className="ad-btn"
-                onClick={() => back("approved", null, "날짜를 비웠습니다")}
-              >
-                날짜 비우기
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {r.status === "rejected" && r.reject_reason && <p>반려 사유: {r.reject_reason}</p>}
-
-      <div className="ad-actions ad-meta">
-        <span>
-          {group
-            .filter((x) => x.student_id !== "방송부")
-            .map((x) => x.student_id)
-            .join(", ")}{" "}
-          {new Date(r.created_at).toLocaleDateString("ko-KR")} 신청
-          {r.is_manual && r.student_id !== "방송부" ? " · 학생이 직접 입력" : ""}
-        </span>
-        {(r.status === "approved" || r.status === "rejected") && (
-          <button
-            className="ad-link"
-            onClick={() => back("pending", null, "검토 대기로 되돌렸습니다")}
-          >
-            검토 대기로 되돌리기
-          </button>
-        )}
-        {r.status === "played" && (
-          <button
-            className="ad-link"
-            onClick={() =>
-              r.scheduled_date
-                ? back("scheduled", r.scheduled_date, "방송 예정으로 되돌렸습니다")
-                : back("approved", null, "날짜 미정으로 되돌렸습니다")
-            }
-          >
-            방송 완료 취소
-          </button>
-        )}
-        {confirmDelete ? (
-          <>
-            <span className="ad-error">삭제하면 되돌릴 수 없습니다.</span>
-            <button className="ad-btn ad-btn-bad" onClick={() => onDelete(ids)}>
-              삭제
-            </button>
-            <button className="ad-btn" onClick={() => setConfirmDelete(false)}>
-              취소
-            </button>
-          </>
-        ) : (
-          <button className="ad-link" onClick={() => setConfirmDelete(true)}>
-            신청 삭제
-          </button>
         )}
       </div>
-    </div>
+    </article>
+  );
+}
+
+// 가사를 확인하려고 앞뒤로 넘겨 듣는 막대.
+function Seek({ src }) {
+  const { time, duration } = usePreview(src);
+  return (
+    <input
+      type="range"
+      className="seek"
+      min={0}
+      max={duration || 30}
+      step={0.1}
+      value={time}
+      disabled={!duration}
+      onChange={(e) => seekPreview(Number(e.target.value))}
+      aria-label="재생 위치"
+    />
   );
 }

@@ -1,422 +1,192 @@
-/* 글꼴은 app/layout.js의 <link>로 불러옵니다. 여기서 @import로 받으면
-   이 파일을 다 읽은 뒤에야 글꼴 요청이 시작돼 첫 화면이 그만큼 늦습니다. */
-
-* {
-  box-sizing: border-box;
+/* 색은 흰 바탕, 검은 글자, 그리고 "그날의 색"(--day) 하나입니다.
+   --day는 그날 나올 노래의 앨범 표지에서 뽑습니다(lib/cover.js). 밝기가 고정이라 위에는 항상 --ink를 씁니다. */
+:root {
+  --day: oklch(0.88 0.02 260);
+  --paper: #fff;
+  --wash: #f3f4f6;
+  --line: #e2e4e8;
+  --ink: #131417;
+  --dim: #555963;
+  --ok: oklch(0.45 0.12 155);
+  --ok-bg: oklch(0.95 0.04 155);
+  --warn: oklch(0.47 0.11 70);
+  --warn-bg: oklch(0.95 0.05 85);
+  --bad: oklch(0.5 0.18 25);
+  --bad-bg: oklch(0.95 0.03 25);
 }
 
-html,
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
 body {
-  padding: 0;
-  margin: 0;
-  background: #f1f4f7;
-  color: #171c22;
-  font-family: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
+  background: var(--paper); color: var(--ink);
+  font: 400 16px/1.5 "Gothic A1", "Apple SD Gothic Neo", system-ui, sans-serif;
+  letter-spacing: -0.01em; word-break: keep-all; overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%;
+}
+h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+b { font-weight: 700; }
+em, i { font-style: normal; }
+button, input, select { font: inherit; color: inherit; letter-spacing: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+input::placeholder { color: var(--dim); opacity: 1; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--paper); font-size: 15px; font-weight: 700; white-space: nowrap;
+}
+.btn:hover:not(:disabled) { border-color: var(--ink); }
+.btn:disabled { color: var(--dim); background: var(--wash); border-color: var(--wash); }
+.btn-main { background: var(--ink); border-color: var(--ink); color: #fff; }
+.btn-main:hover:not(:disabled) { background: #33363d; }
+.btn-bad { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn-plain { border-color: transparent; background: transparent; font-weight: 500; }
+.btn-sm { min-height: 38px; padding: 0 12px; font-size: 14px; }
+.btn-wide { width: 100%; }
+.link { border: 0; background: none; padding: 0; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.icon-btn { flex: none; width: 44px; height: 44px; border: 0; background: none; border-radius: 10px; display: grid; place-items: center; }
+.icon-btn svg { width: 20px; height: 20px; }
+.input { display: block; width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid #b9bdc6; border-radius: 10px; background: var(--paper); font-size: 16px; }
+.input:focus, .input:focus-within { outline: 2px solid var(--ink); outline-offset: -1px; }
+.error { color: var(--bad); font-size: 14px; }
+.fine { color: var(--dim); font-size: 13px; }
+.empty { color: var(--dim); padding: 20px 0; }
+
+/* 표지 */
+.cover { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; background: var(--wash); }
+.cover-none { display: grid; place-items: center; font-weight: 800; font-size: 1.4em; }
+.play { position: relative; display: block; width: 100%; padding: 0; border: 0; background: none; border-radius: 4px; overflow: hidden; }
+.play-icon { position: absolute; left: 8px; bottom: 8px; width: 36px; height: 36px; border-radius: 50%; background: var(--ink); display: grid; place-items: center; }
+.play-icon svg { width: 16px; height: 16px; fill: #fff; }
+.play-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: #fff; transform-origin: left; }
+.play-fail { position: absolute; inset: auto 0 0; background: var(--ink); color: #fff; font-size: 12px; padding: 4px; text-align: center; }
+
+/* 창 */
+.dialog { width: min(440px, calc(100vw - 32px)); max-height: min(86dvh, 860px); padding: 0; border: 0; border-radius: 16px; color: inherit; overflow: auto; overscroll-behavior: contain; }
+.dialog-wide { width: min(640px, calc(100vw - 32px)); }
+.dialog::backdrop { background: rgb(19 20 23 / 0.55); }
+.dialog-in { padding: 8px 20px 20px; }
+.dialog-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 56px; margin-right: -12px; background: var(--paper); }
+.dialog-head h2 { font-size: 19px; font-weight: 800; }
+.form { display: flex; flex-direction: column; gap: 14px; }
+.form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 700; }
+.form .input { font-weight: 400; }
+.input-id { display: flex !important; align-items: center; }
+.input-id input { flex: 1; min-width: 0; height: 46px; border: 0; outline: 0; background: none; padding: 0; font-size: 18px; }
+.input-id span { color: var(--dim); }
+.input-code { font-size: 24px !important; letter-spacing: 0.3em; text-align: center; }
+.form > .link { align-self: center; padding: 8px; }
+.notice-body { white-space: pre-line; }
+
+.toast { position: fixed; z-index: 60; left: 50%; bottom: calc(92px + env(safe-area-inset-bottom)); translate: -50%; width: max-content; max-width: calc(100vw - 32px); padding: 12px 18px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 15px; }
+.toast-bad { background: var(--bad); }
+
+/* ── 학생 화면 ───────────────────────────────────────────────────────── */
+
+.air { background: var(--day); transition: background-color 0.5s; padding: 0 20px 20px; display: flex; flex-direction: column; }
+.air-top { display: flex; align-items: center; justify-content: space-between; min-height: 60px; }
+.wordmark { font-weight: 900; font-size: 17px; letter-spacing: 0; }
+.account { border: 0; background: none; min-height: 44px; font-size: 14px; font-weight: 500; }
+.air-main h1 { font-size: clamp(44px, 13.5vw, 72px); font-weight: 900; line-height: 1.05; letter-spacing: -0.055em; padding-top: 10px; min-height: 1.05em; }
+.air-date { font-size: 16px; font-weight: 500; margin-top: 8px; }
+.air-songs { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 12px; margin-top: 22px; }
+.air-solo { grid-template-columns: minmax(0, 360px); }
+.air-songs li { display: flex; flex-direction: column; min-width: 0; }
+.air-songs b { margin-top: 10px; font-size: 17px; font-weight: 800; line-height: 1.3; }
+.air-songs li > span:not(.play) { font-size: 14px; }
+.air-songs em, .lineup em { font-size: 13px; font-weight: 700; }
+.air-songs em { margin-top: 4px; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+
+.air-nav { display: flex; align-items: center; gap: 8px; margin: 22px -20px 0; padding-left: 14px; }
+.strip { position: relative; flex: 1; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.strip button { flex: none; width: 46px; padding: 8px 0 6px; border: 0; border-radius: 10px; background: none; display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
+.strip span { font-size: 13px; }
+.strip b { font-size: 18px; font-weight: 800; }
+.strip i { font-size: 11px; font-weight: 700; min-height: 14px; margin-top: 2px; }
+.strip button:hover { background: rgb(19 20 23 / 0.08); }
+.strip [aria-pressed="true"], .strip [aria-pressed="true"]:hover { background: var(--ink); color: #fff; }
+.air-all { flex: none; border: 0; background: none; min-height: 44px; padding: 0 20px 0 8px; font-size: 14px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+
+.lineup button { width: 100%; display: grid; grid-template-columns: 92px 1fr; gap: 12px; padding: 12px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: 8px; background: none; text-align: left; font-size: 15px; }
+.lineup button:hover { background: var(--wash); }
+.lineup li + li { border-top: 1px solid var(--line); }
+.lineup-date { font-weight: 700; }
+.lineup-song { display: block; color: var(--dim); }
+.lineup-song b, .lineup-wait b { color: var(--ink); }
+.lineup em, .lineup-wait em { margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: var(--day); color: var(--ink); font-size: 12px; font-weight: 700; }
+.lineup-rest { margin: 24px 0 8px; font-size: 16px; font-weight: 800; }
+.lineup-wait li { padding: 5px 0; font-size: 15px; color: var(--dim); }
+
+.desk { padding: 28px 20px calc(110px + env(safe-area-inset-bottom)); }
+.mine-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; margin-bottom: 6px; }
+.mine-head h2 { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+.mine-head span { font-size: 14px; color: var(--dim); }
+.req { display: grid; grid-template-columns: 56px 1fr auto; gap: 14px; padding: 16px 0; }
+.req + .req { border-top: 1px solid var(--line); }
+.req-body { display: flex; flex-direction: column; min-width: 0; font-size: 14px; color: var(--dim); }
+.req-body > b { font-size: 16px; color: var(--ink); line-height: 1.35; }
+.req-state { color: var(--ink); margin-top: 6px; font-size: 15px; }
+.req-state em { margin-right: 6px; padding: 1px 7px; border-radius: 4px; background: var(--day); font-size: 13px; font-weight: 700; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; max-width: 240px; margin-top: 10px; }
+.steps i { border-top: 4px solid var(--line); padding-top: 3px; font-size: 12px; }
+.steps .on { border-color: var(--ink); color: var(--ink); font-weight: 700; }
+.req-when { font-size: 13px; color: var(--dim); }
+.req-cancel { align-self: flex-start; padding: 8px 0 0; }
+.req-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; color: var(--ink); }
+.past { border-top: 1px solid var(--line); }
+.past summary { padding: 16px 0; font-weight: 700; cursor: pointer; }
+.foot { margin-top: 40px; font-size: 13px; color: var(--dim); }
+
+/* 검색칸은 하나입니다. 휴대폰에서는 평소 화면 아래에 떠 있다가, 누르면 위로 올라가고 결과가 그 자리를 채웁니다. */
+.finder { display: flex; align-items: center; gap: 4px; background: var(--paper); border: 2px solid var(--ink); border-radius: 14px; padding-right: 14px; }
+.finder input { flex: 1; min-width: 0; height: 52px; border: 0; outline: 0; background: none; padding: 0 4px 0 16px; font-size: 17px; }
+.finder .link { font-size: 14px; padding: 12px 0; }
+
+.tracks-stale { opacity: 0.5; }
+.track { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.track:first-child { border-top: 0; }
+.track-body { display: flex; flex-direction: column; min-width: 0; font-size: 14px; color: var(--dim); }
+.track-body b { font-size: 16px; color: var(--ink); line-height: 1.35; }
+.track-body em { color: var(--ink); font-size: 13px; font-weight: 700; margin-top: 2px; }
+.track-body .tag-bad { color: var(--bad); }
+.track .play-icon { left: 4px; bottom: 4px; width: 28px; height: 28px; }
+.track .play-icon svg { width: 13px; height: 13px; }
+.callout { background: var(--wash); border-radius: 10px; padding: 12px 14px; font-size: 15px; margin-bottom: 8px; }
+.manual { padding: 20px 0; font-size: 15px; color: var(--dim); }
+.manual .link { color: var(--ink); }
+
+@media (max-width: 899px) {
+  .finder { position: fixed; z-index: 30; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); box-shadow: 0 0 0 16px rgb(255 255 255 / 0.001), 0 8px 24px rgb(19 20 23 / 0.18); }
+  .app-searching .air, .app-searching .foot, .app-searching .mine { display: none; }
+  .finder-back + input { padding-left: 0; }
+  .app-searching .finder { position: sticky; top: 8px; box-shadow: none; }
+  .app-searching .desk { padding-top: 8px; min-height: 100dvh; }
+  .app-searching .results { padding-top: 12px; }
 }
 
-a {
-  color: inherit;
-}
-
-/* 버튼 공통 반응.
-   화면 스타일이 대부분 인라인 객체라 :hover / :active를 인라인으로는 줄 수 없어서,
-   눌리는 느낌만 여기서 한 번에 걸어 둡니다. 개별 색상은 각 화면의 styles가 계속 담당합니다. */
-button {
-  font-family: inherit;
-  transition: filter 0.15s ease, transform 0.1s ease, background 0.15s ease,
-    border-color 0.15s ease, color 0.15s ease;
-}
-
-button:not(:disabled):hover {
-  filter: brightness(0.96);
-}
-
-button:not(:disabled):active {
-  transform: translateY(1px);
-}
-
-button:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-input {
-  font-family: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-
-* {
-  scrollbar-color: #d3dae1 transparent;
-  scrollbar-width: thin;
+@media (min-width: 900px) {
+  .app { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); min-height: 100dvh; }
+  .air { position: sticky; top: 0; height: 100dvh; padding: 0 clamp(28px, 3.4vw, 56px) 24px; overflow-y: auto; }
+  .air-top { min-height: 84px; }
+  .wordmark { font-size: 20px; }
+  .air-main { margin: auto 0; }
+  .air-main h1 { font-size: clamp(60px, 6.6vw, 112px); }
+  .air-date { font-size: 18px; margin-top: 12px; }
+  .air-songs { gap: 24px; margin-top: 32px; max-width: min(100%, 78dvh); }
+  .air-songs b { font-size: 21px; margin-top: 14px; }
+  .air-songs li > span:not(.play) { font-size: 16px; }
+  .air-nav { margin: 24px 0 0; padding: 0; }
+  .air-all { padding-right: 0; }
+  .desk { padding: 20px clamp(28px, 3.4vw, 56px) 40px; max-width: 760px; width: 100%; }
+  .finder { position: sticky; top: 20px; z-index: 5; margin-bottom: 32px; box-shadow: 0 0 0 20px var(--paper); }
+  .finder-back { display: none; }
+  .toast { bottom: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-
-/* ============================================================================
-   학생 화면 (/) — 밝은 슬레이트 테마
-   ----------------------------------------------------------------------------
-   방송부 화면과 같은 팔레트지만 정보 밀도가 달라 토큰은 따로 둡니다.
-   학생 화면 토큰은 전부 .st-root 아래에만 있습니다.
-
-   글자색은 전부 바탕(#f1f4f7) 위에서 대비 4.5:1 이상이어야 합니다.
-   더 흐린 색은 글자가 아니라 선과 장식에만 씁니다.
-
-   레이아웃 전환(하단 탭 / 상단 탭 / 좌측 레일)을 JS 창 폭이 아니라 미디어 쿼리로
-   하는 이유: 창 폭은 첫 렌더 때 알 수 없어서, JS로 고르면 휴대폰에서 데스크톱
-   사이드바가 한 프레임 번쩍인 뒤 하단 탭으로 바뀝니다. CSS로 하면 그 깜빡임이 없고
-   JS가 늦게 와도 레이아웃이 맞습니다.
-   ============================================================================ */
-
-.st-root {
-  --st-bg: #f1f4f7;
-  --st-surface: #fff;
-  --st-line: #e3e8ed;
-  --st-line-2: #dfe5ea;
-  --st-line-3: #d3dae1;
-  --st-ink: #171c22;
-  --st-ink-2: #3b4753;
-  --st-dim: #4f5b67;
-  --st-dim-2: #586470;
-  --st-mute: #606c78;
-  --st-mute-2: #606c78;
-  --st-faint: #606c78;
-  --st-faint-2: #606c78;
-  --st-rule: #e8edf1;
-  --st-field: #fafcfd;
-
-  /* 시그널은 초록 하나뿐입니다. 액션·ON AIR·승인 모두 이 색만 씁니다. */
-  --st-green: oklch(0.54 0.14 145);
-  --st-green-deep: oklch(0.45 0.14 145);
-  --st-green-soft: oklch(0.96 0.03 145);
-  --st-red: oklch(0.58 0.16 25);
-  --st-red-deep: oklch(0.5 0.15 25);
-  --st-red-soft: oklch(0.96 0.03 25);
-  --st-amber-deep: oklch(0.48 0.13 85);
-  --st-amber-soft: oklch(0.96 0.04 85);
-
-  /* 미리듣기 플레이어. 학생 화면과 방송부 화면이 같은 컨트롤을 쓰므로,
-     각 테마가 자기 토큰으로 한 번씩 매핑해 둡니다. AudioPreview는 --pl-* 만 봅니다. */
-  --pl-btn-bg: var(--st-surface);
-  --pl-btn-border: var(--st-line-3);
-  --pl-btn-fg: var(--st-ink-2);
-  --pl-btn-on: var(--st-green);
-  --pl-track: var(--st-rule);
-  --pl-fill: var(--st-green);
-  --pl-time: var(--st-faint);
-  --pl-mono: var(--st-mono);
-  --pl-frame-bg: var(--st-field);
-  --pl-frame-border: var(--st-line);
-
-  --st-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
-  /* IBM Plex Mono에는 한글이 없습니다. 두 번째로 Plex Sans KR을 두어야
-     "이번 주 남은 신청" 같은 한글 라벨이 제멋대로인 시스템 폰트로 떨어지지 않습니다.
-     숫자·영문은 그대로 Plex Mono로 나오므로 라벨의 성격은 유지됩니다. */
-  --st-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, SFMono-Regular, monospace;
-  --st-serif: Newsreader, "Gowun Batang", serif;
-
-  min-height: 100vh;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--st-bg);
-  color: var(--st-ink);
-  font-family: var(--st-sans);
-  font-size: 15px;
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-
-.st-root input,
-.st-root button,
-.st-root textarea {
-  font: inherit;
-  color: inherit;
-}
-
-/* 입력칸은 테두리가 감싸는 상자(.st-field)에 있어서, 선택 표시도 그 상자에 줍니다. */
-.st-root .st-field:focus-within,
-.st-root .st-input:focus {
-  border-color: var(--st-green) !important;
-  box-shadow: 0 0 0 3px var(--st-green-soft);
-}
-.st-root input::placeholder {
-  color: var(--st-mute);
-  opacity: 1;
-}
-
-.st-root :focus-visible {
-  outline: 2px solid var(--st-green);
-  outline-offset: 2px;
-}
-
-/* ON AIR 점. 색만으로 상태를 알리지 않도록 옆에는 항상 글자가 함께 옵니다. */
-@keyframes stPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-.st-dot {
-  border-radius: 50%;
-  background: var(--st-green);
-  animation: stPulse 2.4s ease-in-out infinite;
-  flex: none;
-}
-
-/* ---------- 레이아웃 전환 ----------
-   ~767px  : 하단 탭바        (mobile)
-   768~1023: 상단 탭          (tablet 세로)
-   1024~   : 좌측 레일 236px  (tablet 가로 / desktop) */
-
-.st-rail { display: none; }
-.st-topnav { display: none; }
-.st-barnav { display: flex; }
-.st-headlogo { display: flex; }
-.st-pagetitle { display: none; }
-.st-headaccount { display: none; }
-.st-footcredit { display: none; }
-/* 휴대폰에는 레일도 헤더 계정 버튼도 없어서, 본문 끝에 계정 줄을 둡니다. */
-.st-mobileaccount { display: flex; }
-
-@media (min-width: 768px) {
-  .st-mobileaccount { display: none; }
-  .st-barnav { display: none; }
-  .st-topnav { display: flex; }
-  .st-headaccount { display: inline-flex; }
-  .st-footcredit { display: flex; }
-}
-
-@media (min-width: 1024px) {
-  .st-topnav { display: none; }
-  .st-headaccount { display: none; }
-  .st-rail { display: flex; }
-  .st-headlogo { display: none; }
-  .st-pagetitle { display: block; }
-}
-
-/* ---------- 앨범아트 ----------
-   이미지가 없는 곡(직접 등록곡 등)은 곡명 첫 글자를 얹은 색 타일로 대신합니다.
-   빈 회색 네모가 줄지어 있으면 어느 카드가 어느 곡인지 눈으로 구분이 안 됩니다. */
-.st-art,
-.st-art-md,
-.st-art-sm {
-  flex: none;
-  object-fit: cover;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--st-serif);
-  color: #fff;
-  overflow: hidden;
-}
-.st-art { width: 50px; height: 50px; border-radius: 9px; font-size: 20px; }
-.st-art-md { width: 52px; height: 52px; border-radius: 9px; font-size: 21px; }
-.st-art-sm { width: 42px; height: 42px; border-radius: 7px; font-size: 17px; }
-
-@media (min-width: 768px) {
-  .st-art { width: 62px; height: 62px; font-size: 24px; }
-}
-
-/* ---------- 카드 격자 ---------- */
-.st-results {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-  gap: 10px;
-}
-.st-schedule-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 8px;
-}
-.st-manual-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-/* 좁은 화면에서 minmax의 최소값이 화면보다 넓어 가로 스크롤이 생기는 걸 막습니다. */
-@media (max-width: 400px) {
-  .st-results,
-  .st-schedule-grid,
-  .st-manual-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.st-result-card { padding: 9px; }
-@media (min-width: 768px) {
-  .st-result-card { padding: 12px; }
-}
-
-.st-card-hover { transition: border-color 0.15s ease; }
-.st-card-hover:hover { border-color: var(--st-line-3); }
-
-/* ---------- 앱 셸 ----------
-   문서 자체가 스크롤되고, 레일과 헤더만 따라붙습니다.
-   (시안은 고정 높이 프레임 안이라 main이 스크롤되지만, 실제 페이지에서 그렇게 하면
-   모바일 브라우저 주소창이 접히고 펼쳐질 때 안쪽 스크롤이 함께 튑니다.) */
-.st-shell {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-.st-rail {
-  width: 236px;
-  flex: none;
-  flex-direction: column;
-  background: var(--st-surface);
-  border-right: 1px solid var(--st-line);
-  padding: 24px 18px 18px;
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  height: 100dvh;
-  overflow-y: auto;
-}
-.st-maincol {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.st-header {
-  flex: none;
-  background: var(--st-surface);
-  border-bottom: 1px solid var(--st-line);
-  padding: 0 20px;
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-.st-headinner {
-  max-width: 1040px;
-  margin: 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 60px;
-}
-.st-main {
-  flex: 1;
-  padding: 22px 20px 32px;
-}
-.st-mainwrap {
-  max-width: 1040px;
-  margin: 0 auto;
-}
-
-/* 하단 탭바는 화면에 고정합니다. 문서 끝에 두면 목록이 짧을 때 화면 중간에 떠 버립니다. */
-.st-barnav {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 30;
-  background: var(--st-surface);
-  border-top: 1px solid var(--st-line);
-  padding: 6px 8px calc(10px + env(safe-area-inset-bottom, 0px));
-}
-@media (max-width: 767px) {
-  /* 고정된 탭바가 마지막 카드를 가리지 않도록 그만큼 자리를 비웁니다. */
-  .st-root { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-}
-
-.st-toastwrap {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
-  z-index: 40;
-  display: flex;
-  justify-content: center;
-  padding: 0 20px;
-  pointer-events: none;
-}
-@media (min-width: 768px) {
-  .st-toastwrap { bottom: 28px; }
-}
-
-/* ============================================================================
-   방송부 화면 (/admin) — 학생 화면과 같은 디자인 언어
-   ----------------------------------------------------------------------------
-   원래 방송부 화면만 어두운 테마였는데, 두 화면을 오가면 같은 서비스로 안 보여서
-   학생 화면의 밝은 슬레이트 팔레트로 맞췄습니다.
-
-   토큰 이름을 --st-*로 직접 쓰지 않고 --ad-*로 한 겹 두는 이유:
-   두 화면은 정보 밀도가 다릅니다(방송부는 표·달력 위주라 구분선이 더 자주 필요).
-   나중에 한쪽만 조정할 때 이 매핑만 갈아끼우면 되고, 색을 고르는 기준은 한 곳에 남습니다.
-   ============================================================================ */
-
-.ad-root {
-  --ad-bg: #f1f4f7;
-  --ad-surface: #fff;
-  /* 예전 어두운 테마에서 "한 단 들어간 면"(입력칸·달력 빈칸)이던 자리 */
-  --ad-sunken: #fafcfd;
-  --ad-line: #e3e8ed;
-  --ad-line-strong: #d3dae1;
-  --ad-ink: #171c22;
-  --ad-ink-2: #3b4753;
-  --ad-dim: #4f5b67;
-  --ad-mute: #606c78;
-  --ad-faint: #606c78;
-
-  /* 학생 화면과 같은 원칙: 시그널은 초록 하나. 액션·승인·ON AIR 모두 이 색입니다. */
-  --ad-accent: oklch(0.54 0.14 145);
-  --ad-accent-deep: oklch(0.45 0.14 145);
-  --ad-accent-soft: oklch(0.96 0.03 145);
-  --ad-on-accent: #fff;
-  --ad-red: oklch(0.58 0.16 25);
-  --ad-red-deep: oklch(0.5 0.15 25);
-  --ad-red-soft: oklch(0.96 0.03 25);
-  --ad-amber-deep: oklch(0.48 0.13 85);
-  --ad-amber-soft: oklch(0.96 0.04 85);
-
-  /* 미리듣기 플레이어 (--pl-* 설명은 .st-root 쪽 참고) */
-  --pl-btn-bg: var(--ad-surface);
-  --pl-btn-border: var(--ad-line-strong);
-  --pl-btn-fg: var(--ad-ink-2);
-  --pl-btn-on: var(--ad-accent);
-  --pl-track: var(--ad-line);
-  --pl-fill: var(--ad-accent);
-  --pl-time: var(--ad-faint);
-  --pl-mono: var(--ad-mono);
-  --pl-frame-bg: var(--ad-sunken);
-  --pl-frame-border: var(--ad-line);
-
-  --ad-sans: "IBM Plex Sans KR", system-ui, -apple-system, sans-serif;
-  --ad-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, SFMono-Regular, monospace;
-  --ad-serif: Newsreader, "Gowun Batang", serif;
-
-  min-height: 100vh;
-  min-height: 100dvh;
-  background: var(--ad-bg);
-  color: var(--ad-ink);
-  font-family: var(--ad-sans);
-  -webkit-font-smoothing: antialiased;
-}
-
-/* :where로 우선순위를 낮춰, admin.css의 클래스가 글자 크기와 색을 정할 수 있게 합니다. */
-:where(.ad-root) :is(input, button, textarea, select) {
-  font: inherit;
-  color: inherit;
-}
-
-.ad-root input:focus,
-.ad-root select:focus {
-  border-color: var(--ad-accent);
-}
-.ad-root input::placeholder {
-  color: var(--ad-mute);
-  opacity: 1;
-}
-
-.ad-root :focus-visible {
-  outline: 2px solid var(--ad-accent);
-  outline-offset: 2px;
+  *, *::before { animation: none !important; transition: none !important; }
 }

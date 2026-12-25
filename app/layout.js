@@ -19,10 +19,8 @@ export const viewport = {
   themeColor: "#ffffff",
 };
 
-// IBM Plex Sans KR(본문) / IBM Plex Mono(숫자) / Newsreader(로고·큰 숫자).
-// Gowun Batang은 제목의 한글에만 쓰여 400 한 가지 굵기만 받습니다(한글 웹폰트는 굵기마다 수백 KB).
 const FONTS =
-  "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Gowun+Batang&display=swap";
+  "https://fonts.googleapis.com/css2?family=Gothic+A1:wght@400;500;700;800;900&display=swap";
 
 export default function RootLayout({ children }) {
   return (

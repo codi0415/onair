@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { checkMusixmatchExplicit } from "@/lib/musixmatch";
 import { checkKeywordBlocklist } from "@/lib/keywordFilter";
-import { normalizeUrl, cleanText, isShortString } from "@/lib/validate";
+import { normalizeUrl, cleanText, isShortString, isUuid } from "@/lib/validate";
 import { getWeeklyUsage, WEEKLY_LIMIT } from "@/lib/weeklyQuota";
 import { requireStudent } from "@/lib/studentAuth";
 import { verifyTrackToken } from "@/lib/trackToken";
 import { dedupeBySong } from "@/lib/songKey";
 import { kstDateKey } from "@/lib/kstWeek";
+import { writeAudit } from "@/lib/adminAuth";
+import { getClientIp } from "@/lib/clientIp";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -190,10 +192,12 @@ export async function GET(request) {
     const today = kstDateKey();
     const { data, error } = await supabaseAdmin
       .from("song_requests")
-      .select("id, title, artist, album_image_url, status, scheduled_date")
-      // 오늘 방송이 끝난 곡도 그날 하루는 남깁니다. 완료 처리하자마자 사라지면
-      // "오늘 아침에 나온 노래 뭐였지?"를 찾으러 온 학생이 아무것도 못 봅니다.
-      .or(`status.in.(approved,scheduled),and(status.eq.played,scheduled_date.eq.${today})`)
+      .select("id, title, artist, album_image_url, preview_url, status, scheduled_date")
+      // 오늘 나온 곡은 그날 하루 남깁니다. "오늘 아침에 나온 노래 뭐였지?"에 답해야 합니다.
+      // 지난 날짜는 여기서 뺍니다. 쌓이면 아래 200건 제한을 채워 앞으로 나올 곡이 밀려납니다.
+      .or(
+        `status.eq.approved,and(status.eq.scheduled,scheduled_date.gte.${today}),and(status.eq.played,scheduled_date.eq.${today})`
+      )
       .order("scheduled_date", { ascending: true, nullsFirst: false })
       // 같은 날 안에서는 먼저 신청한 곡이 앞. 방송부 화면과 같은 순서여야 합니다.
       .order("created_at", { ascending: true })
@@ -213,6 +217,7 @@ export async function GET(request) {
           title: r.title,
           artist: r.artist,
           albumImageUrl: r.album_image_url,
+          previewUrl: r.preview_url,
           status: r.status,
           scheduledDate: r.scheduled_date,
         })),
@@ -252,4 +257,37 @@ export async function GET(request) {
   // scope === "mine" 만 여기 도달합니다. "upcoming"은 위에서, "quota"는 228번째 줄에서 이미 처리했습니다.
   // select에서 이미 필요한 필드만 골랐으므로(방송부 내부 정보인 keyword_flag_reason 등은 제외) 그대로 내려줍니다.
   return NextResponse.json({ requests: data }, { headers: NO_STORE });
+}
+
+// 아직 검토 전인 자기 신청을 취소합니다. 취소하면 이번 주 신청 횟수도 돌아옵니다.
+export async function DELETE(request) {
+  const auth = requireStudent(request);
+  if (!auth.ok) return auth.response;
+
+  const id = new URL(request.url).searchParams.get("id");
+  if (!isUuid(id)) return bad("잘못된 신청입니다.");
+
+  // 본인 것, 검토 전인 것만 한 번의 쿼리로 지웁니다. 먼저 읽고 나중에 지우면
+  // 그 사이에 방송부가 승인한 곡이 사라질 수 있습니다.
+  const { data, error } = await supabaseAdmin
+    .from("song_requests")
+    .delete()
+    .eq("id", id)
+    .eq("student_id", auth.studentId)
+    .eq("status", "pending")
+    .select("id, title, artist");
+
+  if (error) {
+    console.error("신청 취소 실패:", error.message);
+    return bad("취소하지 못했습니다. 잠시 후 다시 시도해 주세요.", 500);
+  }
+  if (!data.length) return bad("이미 검토가 끝난 신청은 취소할 수 없습니다.", 409);
+
+  await writeAudit({
+    action: "student_cancel",
+    targetId: id,
+    detail: `${data[0].title} / ${data[0].artist}`,
+    ip: getClientIp(request),
+  });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE });
 }

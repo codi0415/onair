@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { requireAdmin, writeAudit } from "@/lib/adminAuth";
 import { safeEqual } from "@/lib/crypto";
 import { getClientIp } from "@/lib/clientIp";
+import { kstDateKey } from "@/lib/kstWeek";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,6 +18,12 @@ const NO_STORE = { "Cache-Control": "no-store, private, max-age=0" };
 //
 // 지금은 확인 문구를 **서버 환경변수**(ADMIN_RESET_PASSPHRASE)와 대조합니다.
 // 코드에는 값이 없으므로 저장소를 봐도 알 수 없고, 비밀번호와 별개로 관리됩니다.
+// 화면에서 "방송이 끝난 곡"은 날짜가 지난 예정곡까지 포함합니다. 지우는 범위도 그와 같아야 합니다.
+function inScope(query, scope) {
+  if (scope !== "played") return query.eq("status", scope);
+  return query.or(`status.eq.played,and(status.eq.scheduled,scheduled_date.lt.${kstDateKey()})`);
+}
+
 export async function POST(request) {
   const auth = requireAdmin(request);
   if (!auth.ok) return auth.response;
@@ -49,7 +56,7 @@ export async function POST(request) {
   // 무엇이 얼마나 지워지는지 먼저 세어 감사 로그에 남깁니다.
   // 사고가 났을 때 "몇 건이 사라졌는지"조차 모르는 상황을 피하기 위한 것입니다.
   let countQuery = supabaseAdmin.from("song_requests").select("*", { count: "exact", head: true });
-  if (scope !== "all") countQuery = countQuery.eq("status", scope);
+  if (scope !== "all") countQuery = inScope(countQuery, scope);
   const { count } = await countQuery;
 
   let query = supabaseAdmin.from("song_requests").delete();
@@ -57,7 +64,7 @@ export async function POST(request) {
     // Supabase는 조건 없는 delete를 막아두는 경우가 있어, 항상 참인 조건을 명시적으로 둡니다.
     query = query.gte("created_at", "1970-01-01T00:00:00Z");
   } else {
-    query = query.eq("status", scope);
+    query = inScope(query, scope);
   }
 
   const { error } = await query;
